@@ -234,40 +234,6 @@ local function formatNumber(value: number, inc: number, suffix: string?): string
 	return numStr
 end
 
-local ZEROSNOW_ICON_B64 = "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"
-
-local B64_MAP: { [number]: number } = {}
-do
-	local alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	for i = 1, #alpha do
-		B64_MAP[string.byte(alpha, i)] = i - 1
-	end
-end
-
-local function decodeBase64(data: string): string
-	local out: { string } = {}
-	local idx = 1
-	local len = #data
-	while idx <= len do
-		local a = B64_MAP[string.byte(data, idx)] or 0
-		local b = B64_MAP[string.byte(data, idx + 1)] or 0
-		local cByte = string.byte(data, idx + 2)
-		local dByte = string.byte(data, idx + 3)
-		local c: number? = if cByte and cByte ~= 61 then B64_MAP[cByte] else nil
-		local d: number? = if dByte and dByte ~= 61 then B64_MAP[dByte] else nil
-		local n = a * 262144 + b * 4096 + (c or 0) * 64 + (d or 0)
-		table.insert(out, string.char(math.floor(n / 65536) % 256))
-		if c ~= nil then
-			table.insert(out, string.char(math.floor(n / 256) % 256))
-		end
-		if d ~= nil then
-			table.insert(out, string.char(n % 256))
-		end
-		idx += 4
-	end
-	return table.concat(out)
-end
-
 local function resolveExecFnAny(name: string): any
 	local g = getExecGlobal(name)
 	if type(g) == "function" then
@@ -275,7 +241,7 @@ local function resolveExecFnAny(name: string): any
 	end
 	local okDirect, direct = pcall(function()
 		local fenv = getfenv and getfenv(0)
-		return if type(fenv) == "table" and type(fenv[name]) == "function" then fenv[name] else nil
+		return ((type(fenv) == "table" and type(fenv[name]) == "function") and (fenv[name]) or (nil))
 	end)
 	if okDirect and type(direct) == "function" then
 		return direct
@@ -283,77 +249,373 @@ local function resolveExecFnAny(name: string): any
 	return nil
 end
 
+local CRC32_TABLE: { [number]: number } = {}
+do
+	for i = 0, 255 do
+		local c = i
+		for _ = 1, 8 do
+			if bit32.band(c, 1) ~= 0 then
+				c = bit32.bxor(0xEDB88320, bit32.rshift(c, 1))
+			else
+				c = bit32.rshift(c, 1)
+			end
+		end
+		CRC32_TABLE[i] = c
+	end
+end
+
+local function u32be(n: number): string
+	local v = bit32.band(n, 0xFFFFFFFF)
+	return string.char(
+		bit32.band(bit32.rshift(v, 24), 0xFF),
+		bit32.band(bit32.rshift(v, 16), 0xFF),
+		bit32.band(bit32.rshift(v, 8), 0xFF),
+		bit32.band(v, 0xFF)
+	)
+end
+
+local function pngChunk(chunkType: string, data: string): string
+	local crc = 0xFFFFFFFF
+	for i = 1, #chunkType do
+		local b = string.byte(chunkType, i)
+		crc = bit32.bxor(bit32.rshift(crc, 8), CRC32_TABLE[bit32.band(bit32.bxor(crc, b), 0xFF)])
+	end
+	for i = 1, #data do
+		local b = string.byte(data, i)
+		crc = bit32.bxor(bit32.rshift(crc, 8), CRC32_TABLE[bit32.band(bit32.bxor(crc, b), 0xFF)])
+	end
+	crc = bit32.bxor(crc, 0xFFFFFFFF)
+	return u32be(#data) .. chunkType .. data .. u32be(crc)
+end
+
+local cachedCartoonPngBytes: string? = nil
+
+-- Procedural 96x96 RGBA Cartoon Rounded-Square Badge PNG generator
+local function buildCartoonSquarePngBytes(): string
+	if cachedCartoonPngBytes then
+		return cachedCartoonPngBytes
+	end
+	local W, H = 96, 96
+	local half = 44.0
+	local cornerR = 18.0
+	local innerHalf = half - cornerR
+	local rows: { string } = table.create(H)
+	local s1 = 1
+	local s2 = 0
+	local MOD_ADLER = 65521
+
+	local cos60, sin60 = 0.5, 0.8660254037844386
+	local cos30, sin30 = 0.8660254037844386, 0.5
+
+	local function sdSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number
+		local vx, vy = bx - ax, by - ay
+		local wx, wy = px - ax, py - ay
+		local l2 = vx * vx + vy * vy
+		local t = ((l2 > 0) and (math.clamp((wx * vx + wy * vy) / l2, 0, 1)) or (0))
+		local dx = wx - t * vx
+		local dy = wy - t * vy
+		return math.sqrt(dx * dx + dy * dy)
+	end
+
+	local function crystalArmDist(ux: number, uy: number): number
+		local ax = math.abs(ux)
+		local ay = math.abs(uy)
+		-- Main arm along Y axis (length 26)
+		local dMain = sdSegment(ax, ay, 0, 0, 0, 25.5)
+		-- Cartoon chevron barbs on arm
+		local dBarb1 = sdSegment(ax, ay, 0, 13.5, 6.2, 18.5)
+		local dBarb2 = sdSegment(ax, ay, 0, 19.5, 4.5, 23.2)
+		return math.min(dMain, dBarb1, dBarb2)
+	end
+
+	for y = 0, H - 1 do
+		local rowChars: { string } = table.create(W + 1)
+		rowChars[1] = "\000"
+		s2 = (s2 + s1) % MOD_ADLER
+
+		local py = (y + 0.5) - 48.0
+		for x = 0, W - 1 do
+			local px = (x + 0.5) - 48.0
+
+			-- Rounded-square signed distance field (center 0,0, half-size 44, corner radius 18)
+			local qx = math.abs(px) - innerHalf
+			local qy = math.abs(py) - innerHalf
+			local outX = math.max(qx, 0)
+			local outY = math.max(qy, 0)
+			local sdfSquare = math.sqrt(outX * outX + outY * outY) + math.min(math.max(qx, qy), 0) - cornerR
+
+			local r, g, b, a = 0, 0, 0, 0
+			if sdfSquare <= 0.6 then
+				local edgeAlpha = math.clamp(0.6 - sdfSquare, 0, 1)
+				a = math.floor(edgeAlpha * 255 + 0.5)
+
+				if sdfSquare >= -3.8 then
+					-- Outer bold dark cartoon ink outline (#0A1422)
+					r, g, b = 10, 20, 34
+				elseif sdfSquare >= -7.4 then
+					-- Cel-shaded vibrant cartoon neon square frame rim (cyan + toxic green corners)
+					local cornerMix = math.clamp((math.abs(px) + math.abs(py) - 34) / 28, 0, 1)
+					if cornerMix > 0.55 then
+						r, g, b = 74, 238, 148
+					elseif py < 0 then
+						r, g, b = 96, 240, 255
+					else
+						r, g, b = 36, 196, 245
+					end
+				elseif sdfSquare >= -9.4 then
+					-- Inner dark cartoon ink contour line
+					r, g, b = 8, 15, 28
+				else
+					-- Vibrant cartoon cel-shaded square badge interior with cyan-blue & toxic-portal-green swirl
+					local distCenter = math.sqrt(px * px + py * py)
+					local ang = math.atan2(py, px)
+					local swirl = math.sin(ang * 3 - distCenter * 0.21) + math.cos(ang * 2 + distCenter * 0.15) * 0.55
+
+					if distCenter < 11.5 then
+						r, g, b = 52, 245, 165
+					elseif swirl > 0.48 then
+						r, g, b = 42, 216, 138
+					elseif swirl > -0.22 then
+						r, g, b = 28, 152, 224
+					else
+						r, g, b = 16, 36, 68
+					end
+
+					-- Subtle cartoon top-half cel highlight band
+					if py < -10 and sdfSquare < -10.5 and swirl <= 0.48 then
+						r = math.min(255, r + 18)
+						g = math.min(255, g + 26)
+						b = math.min(255, b + 32)
+					end
+
+					-- 6-arm ice crystal / portal core with bold dark cartoon contour lines
+					local dArm0 = crystalArmDist(px, py)
+					local rx1 = px * cos60 - py * sin60
+					local ry1 = px * sin60 + py * cos60
+					local dArm1 = crystalArmDist(rx1, ry1)
+					local rx2 = px * cos60 + py * sin60
+					local ry2 = -px * sin60 + py * cos60
+					local dArm2 = crystalArmDist(rx2, ry2)
+
+					-- Secondary short cartoon crystal spikes at 30/90/150 deg
+					local sx0 = px * cos30 - py * sin30
+					local sy0 = px * sin30 + py * cos30
+					local dSub0 = sdSegment(math.abs(sx0), math.abs(sy0), 0, 0, 0, 15.0)
+					local dSub1 = sdSegment(math.abs(py), math.abs(px), 0, 0, 0, 15.0)
+					local sx2 = px * cos30 + py * sin30
+					local sy2 = -px * sin30 + py * cos30
+					local dSub2 = sdSegment(math.abs(sx2), math.abs(sy2), 0, 0, 0, 15.0)
+
+					local dCrystal = math.min(dArm0, dArm1, dArm2, dSub0 + 0.6, dSub1 + 0.6, dSub2 + 0.6)
+					local dGem = (math.abs(px) + math.abs(py)) * 0.7071
+
+					if dGem <= 6.2 then
+						-- Central diamond portal core
+						if dGem <= 2.6 then
+							r, g, b = 255, 255, 255
+						elseif dGem <= 4.3 then
+							r, g, b = 74, 245, 162
+						else
+							r, g, b = 10, 18, 32
+						end
+					elseif dCrystal <= 2.35 then
+						-- Bright cel-shaded cartoon crystal blade
+						if py < -3 or dCrystal <= 1.05 then
+							r, g, b = 248, 253, 255
+						else
+							r, g, b = 132, 232, 255
+						end
+					elseif dCrystal <= 4.65 then
+						-- Bold dark cartoon ink contour around crystal arms
+						r, g, b = 10, 18, 32
+					end
+
+					-- Cute cartoon comic specular shine bubbles in top-left corner
+					local bx1, by1 = px + 21.5, py + 22.5
+					local dBubble1 = (bx1 * 0.82) * (bx1 * 0.82) + (by1 * 1.15) * (by1 * 1.15)
+					local bx2, by2 = px + 13.0, py + 25.5
+					local dBubble2 = bx2 * bx2 + by2 * by2
+					if dBubble1 <= 17.5 or dBubble2 <= 5.2 then
+						r, g, b = 255, 255, 255
+					end
+				end
+			end
+
+			rowChars[x + 2] = string.char(r, g, b, a)
+			s1 = (s1 + r) % MOD_ADLER
+			s2 = (s2 + s1) % MOD_ADLER
+			s1 = (s1 + g) % MOD_ADLER
+			s2 = (s2 + s1) % MOD_ADLER
+			s1 = (s1 + b) % MOD_ADLER
+			s2 = (s2 + s1) % MOD_ADLER
+			s1 = (s1 + a) % MOD_ADLER
+			s2 = (s2 + s1) % MOD_ADLER
+		end
+		rows[y + 1] = table.concat(rowChars)
+	end
+
+	local rawScanlines = table.concat(rows)
+	local rawLen = #rawScanlines -- 96 * 385 = 36960 (<= 65535, fits in 1 uncompressed deflate block)
+	local nlen = 65535 - rawLen
+	local deflateHeader = string.char(
+		0x78,
+		0x01,
+		0x01,
+		bit32.band(rawLen, 0xFF),
+		bit32.band(bit32.rshift(rawLen, 8), 0xFF),
+		bit32.band(nlen, 0xFF),
+		bit32.band(bit32.rshift(nlen, 8), 0xFF)
+	)
+	local adler = bit32.bor(bit32.lshift(s2, 16), s1)
+	local idatData = deflateHeader .. rawScanlines .. u32be(adler)
+	local ihdrData = u32be(W) .. u32be(H) .. string.char(8, 6, 0, 0, 0)
+	local pngSig = "\137PNG\r\n\26\n"
+
+	cachedCartoonPngBytes = pngSig
+		.. pngChunk("IHDR", ihdrData)
+		.. pngChunk("IDAT", idatData)
+		.. pngChunk("IEND", "")
+	return cachedCartoonPngBytes
+end
+
 local cachedZeroSnowAsset: string? = nil
 local zeroSnowAssetChecked = false
 
-local function resolveZeroSnowIconAsset(): string?
-	if zeroSnowAssetChecked then
+local function ensurePortalLogoAsset(forceRewrite: boolean?): string?
+	if zeroSnowAssetChecked and not forceRewrite then
 		return cachedZeroSnowAsset
 	end
 	zeroSnowAssetChecked = true
+	local mf = resolveExecFnAny("makefolder")
+	local isf = resolveExecFnAny("isfolder")
+	local isfl = resolveExecFnAny("isfile")
 	local wf = resolveExecFnAny("writefile")
 	local gca = resolveExecFnAny("getcustomasset") or resolveExecFnAny("getsynasset")
-	if type(wf) == "function" and type(gca) == "function" and #ZEROSNOW_ICON_B64 > 64 then
+
+	local iconPath = "ZeroSnowHub/assets/cartoon_icon.png"
+	if type(mf) == "function" then
+		pcall(function()
+			if type(isf) ~= "function" or not isf("ZeroSnowHub") then
+				mf("ZeroSnowHub")
+			end
+			if type(isf) ~= "function" or not isf("ZeroSnowHub/assets") then
+				mf("ZeroSnowHub/assets")
+			end
+		end)
+	end
+
+	if type(wf) == "function" then
+		pcall(function()
+			if forceRewrite or type(isfl) ~= "function" or not isfl(iconPath) then
+				wf(iconPath, buildCartoonSquarePngBytes())
+			end
+		end)
+	end
+
+	if type(wf) == "function" and type(gca) == "function" then
 		local okAsset, assetUri = pcall(function()
-			local pngName = "ZeroSnowHub_icon_v1.png"
-			wf(pngName, decodeBase64(ZEROSNOW_ICON_B64))
-			return gca(pngName)
+			return gca(iconPath)
 		end)
 		if okAsset and type(assetUri) == "string" and assetUri ~= "" then
 			cachedZeroSnowAsset = assetUri
 			return assetUri
 		end
 	end
-	return nil
+	return cachedZeroSnowAsset
 end
 
--- Crisp layered vector ZeroSnow crystal emblem (renders cleanly in Studio & as fallback with zero black box)
-local function buildZeroSnowVectorEmblem(parent: Instance, sizePx: number, isCircle: boolean): Frame
-	local root = Instance.new("Frame")
-	root.Name = "ZeroSnowVectorEmblem"
-	root.Active = false
-	root.AnchorPoint = Vector2.new(0.5, 0.5)
-	root.Position = UDim2.fromScale(0.5, 0.5)
-	root.Size = UDim2.fromOffset(sizePx, sizePx)
-	root.BackgroundColor3 = THEME.WindowBg
-	root.BorderSizePixel = 0
-	root.Parent = parent
-	makeCorner(root, if isCircle then 999 else 8)
+local function resolveZeroSnowIconAsset(): string?
+	return ensurePortalLogoAsset(false)
+end
+
+function RayfieldLib:EnsureIconAsset(forceRewrite: boolean?): string?
+	return ensurePortalLogoAsset(forceRewrite)
+end
+
+-- Crisp Cartoon Rounded-Square vector emblem (renders cleanly in Studio & as fallback with bold cel-shaded outlines)
+local function buildZeroSnowVectorIcon(parent: Instance, sizePx: number?, _isCircle: boolean?): Frame
+	local px = sizePx or 46
+	local outerRadius = ((px >= 40) and (12) or (8))
+	local innerRadius = ((px >= 40) and (10) or (6))
+
+	local outerRing = Instance.new("Frame")
+	outerRing.Name = "ZeroSnowVectorEmblem"
+	outerRing.Active = false
+	outerRing.AnchorPoint = Vector2.new(0.5, 0.5)
+	outerRing.Position = UDim2.fromScale(0.5, 0.5)
+	outerRing.Size = UDim2.fromOffset(px, px)
+	outerRing.BackgroundColor3 = Color3.fromRGB(20, 44, 78)
+	outerRing.BorderSizePixel = 0
+	outerRing.Parent = parent
+
+	local outerCorner = Instance.new("UICorner")
+	outerCorner.CornerRadius = UDim.new(0, outerRadius)
+	outerCorner.Parent = outerRing
+
 	makeGradient(
-		root,
+		outerRing,
 		ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(22, 46, 82)),
-			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(11, 22, 42)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(7, 14, 27)),
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(56, 228, 255)),
+			ColorSequenceKeypoint.new(0.52, Color3.fromRGB(46, 218, 142)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 138, 214)),
 		}),
 		135
 	)
-	local rim = makeStroke(root, THEME.AccentLight, if isCircle then 2.2 else 1.2, 0.12)
+	makeStroke(outerRing, Color3.fromRGB(10, 18, 32), ((px >= 40) and (2.4) or (1.6)), 0)
+
+	-- Inner rounded-square cel-shaded portal disc
+	local innerDisc = Instance.new("Frame")
+	innerDisc.Name = "InnerDisc"
+	innerDisc.Active = false
+	innerDisc.AnchorPoint = Vector2.new(0.5, 0.5)
+	innerDisc.Position = UDim2.fromScale(0.5, 0.5)
+	innerDisc.Size = UDim2.fromScale(0.82, 0.82)
+	innerDisc.BackgroundColor3 = Color3.fromRGB(16, 32, 58)
+	innerDisc.BorderSizePixel = 0
+	innerDisc.Parent = outerRing
+
+	local innerCorner = Instance.new("UICorner")
+	innerCorner.CornerRadius = UDim.new(0, innerRadius)
+	innerCorner.Parent = innerDisc
+
 	makeGradient(
-		rim,
+		innerDisc,
 		ColorSequence.new({
-			ColorSequenceKeypoint.new(0, THEME.AccentFrost),
-			ColorSequenceKeypoint.new(0.5, THEME.Accent),
-			ColorSequenceKeypoint.new(1, THEME.AccentDark),
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 72, 124)),
+			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(18, 42, 76)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 24, 46)),
+		}),
+		135
+	)
+	makeStroke(innerDisc, Color3.fromRGB(10, 18, 32), ((px >= 40) and (2.0) or (1.4)), 0)
+
+	-- Toxic-green / cyan cartoon portal swirl square accent inside disc
+	local portalSwirl = Instance.new("Frame")
+	portalSwirl.Name = "CartoonSwirl"
+	portalSwirl.Active = false
+	portalSwirl.AnchorPoint = Vector2.new(0.5, 0.5)
+	portalSwirl.Position = UDim2.fromScale(0.5, 0.5)
+	portalSwirl.Size = UDim2.fromScale(0.62, 0.62)
+	portalSwirl.Rotation = 15
+	portalSwirl.BackgroundColor3 = Color3.fromRGB(46, 218, 142)
+	portalSwirl.BackgroundTransparency = 0.22
+	portalSwirl.BorderSizePixel = 0
+	portalSwirl.Parent = innerDisc
+	makeCorner(portalSwirl, ((px >= 40) and (8) or (5)))
+	makeGradient(
+		portalSwirl,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(74, 242, 160)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(56, 228, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(34, 197, 94)),
 		}),
 		45
 	)
+	makeStroke(portalSwirl, Color3.fromRGB(10, 18, 32), ((px >= 40) and (1.6) or (1.1)), 0.1)
 
-	-- Subtle inner glacial ring
-	local innerRing = Instance.new("Frame")
-	innerRing.Active = false
-	innerRing.AnchorPoint = Vector2.new(0.5, 0.5)
-	innerRing.Position = UDim2.fromScale(0.5, 0.5)
-	innerRing.Size = UDim2.fromScale(0.82, 0.82)
-	innerRing.BackgroundTransparency = 1
-	innerRing.BorderSizePixel = 0
-	innerRing.Parent = root
-	makeCorner(innerRing, if isCircle then 999 else 6)
-	makeStroke(innerRing, THEME.AccentLight, 1, 0.68)
-
-	-- 6-pointed ZeroSnow frost crystal (3 intersecting snow spears at 0, 60, 120 deg)
-	local barLen = math.max(12, math.floor(sizePx * 0.64))
-	local barThick = math.max(2, math.round(sizePx * 0.06))
+	-- 6-pointed ZeroSnow cartoon frost crystal blades with bold dark-ink strokes
+	local barLen = math.max(12, math.floor(px * 0.64))
+	local barThick = math.max(3, math.round(px * 0.085))
 	for _, rot in ipairs({ 0, 60, 120 }) do
 		local ray = Instance.new("Frame")
 		ray.Active = false
@@ -361,24 +623,25 @@ local function buildZeroSnowVectorEmblem(parent: Instance, sizePx: number, isCir
 		ray.Position = UDim2.fromScale(0.5, 0.5)
 		ray.Size = UDim2.fromOffset(barThick, barLen)
 		ray.Rotation = rot
-		ray.BackgroundColor3 = THEME.Text
+		ray.BackgroundColor3 = Color3.fromRGB(245, 252, 255)
 		ray.BorderSizePixel = 0
-		ray.Parent = root
-		makeCorner(ray, 99)
+		ray.Parent = outerRing
+		makeCorner(ray, 4)
+		makeStroke(ray, Color3.fromRGB(10, 18, 32), ((px >= 40) and (1.5) or (1.0)), 0)
 		makeGradient(
 			ray,
 			ColorSequence.new({
-				ColorSequenceKeypoint.new(0, THEME.AccentLight),
-				ColorSequenceKeypoint.new(0.5, THEME.Text),
-				ColorSequenceKeypoint.new(1, THEME.AccentLight),
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(125, 232, 255)),
+				ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(125, 232, 255)),
 			}),
 			90
 		)
 	end
 
-	-- Cross-crystal accent barbs (rotated 30, 90, 150 deg, shorter)
-	local subLen = math.max(8, math.floor(sizePx * 0.36))
-	local subThick = math.max(1, math.round(sizePx * 0.042))
+	-- Cross-crystal cartoon accent barbs (rotated 30, 90, 150 deg)
+	local subLen = math.max(8, math.floor(px * 0.38))
+	local subThick = math.max(2, math.round(px * 0.055))
 	for _, rot in ipairs({ 30, 90, 150 }) do
 		local sub = Instance.new("Frame")
 		sub.Active = false
@@ -386,39 +649,67 @@ local function buildZeroSnowVectorEmblem(parent: Instance, sizePx: number, isCir
 		sub.Position = UDim2.fromScale(0.5, 0.5)
 		sub.Size = UDim2.fromOffset(subThick, subLen)
 		sub.Rotation = rot
-		sub.BackgroundColor3 = THEME.AccentFrost
-		sub.BackgroundTransparency = 0.25
+		sub.BackgroundColor3 = Color3.fromRGB(186, 242, 255)
 		sub.BorderSizePixel = 0
-		sub.Parent = root
-		makeCorner(sub, 99)
+		sub.Parent = outerRing
+		makeCorner(sub, 3)
+		makeStroke(sub, Color3.fromRGB(10, 18, 32), 1, 0.15)
 	end
 
-	-- Central frosted diamond gem
-	local gemSize = math.max(6, math.round(sizePx * 0.20))
+	-- Central cartoon diamond portal gem
+	local gemSize = math.max(7, math.round(px * 0.24))
 	local gem = Instance.new("Frame")
 	gem.Active = false
 	gem.AnchorPoint = Vector2.new(0.5, 0.5)
 	gem.Position = UDim2.fromScale(0.5, 0.5)
 	gem.Size = UDim2.fromOffset(gemSize, gemSize)
 	gem.Rotation = 45
-	gem.BackgroundColor3 = THEME.WindowBg
+	gem.BackgroundColor3 = Color3.fromRGB(74, 245, 162)
 	gem.BorderSizePixel = 0
-	gem.Parent = root
-	makeCorner(gem, 2)
-	makeStroke(gem, THEME.Text, math.max(1.2, sizePx * 0.03), 0.05)
+	gem.Parent = outerRing
+	makeCorner(gem, 3)
+	makeStroke(gem, Color3.fromRGB(10, 18, 32), ((px >= 40) and (1.8) or (1.2)), 0)
 
 	local coreDot = Instance.new("Frame")
 	coreDot.Active = false
 	coreDot.AnchorPoint = Vector2.new(0.5, 0.5)
 	coreDot.Position = UDim2.fromScale(0.5, 0.5)
-	coreDot.Size = UDim2.fromScale(0.45, 0.45)
-	coreDot.BackgroundColor3 = THEME.AccentFrost
+	coreDot.Size = UDim2.fromScale(0.46, 0.46)
+	coreDot.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 	coreDot.BorderSizePixel = 0
 	coreDot.Parent = gem
-	makeCorner(coreDot, 99)
+	makeCorner(coreDot, 2)
 
-	return root
+	-- 2 cute cartoon comic specular highlight dots (#FFFFFF) in top-left corner
+	local shineBigSz = math.max(3, math.round(px * 0.11))
+	local shineBig = Instance.new("Frame")
+	shineBig.Name = "ComicShine1"
+	shineBig.Active = false
+	shineBig.Position = UDim2.fromOffset(math.max(4, math.round(px * 0.15)), math.max(4, math.round(px * 0.15)))
+	shineBig.Size = UDim2.fromOffset(shineBigSz, math.max(2, math.round(shineBigSz * 0.75)))
+	shineBig.Rotation = -20
+	shineBig.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	shineBig.BackgroundTransparency = 0.08
+	shineBig.BorderSizePixel = 0
+	shineBig.Parent = outerRing
+	makeCorner(shineBig, 99)
+
+	local shineSmallSz = math.max(2, math.round(px * 0.065))
+	local shineSmall = Instance.new("Frame")
+	shineSmall.Name = "ComicShine2"
+	shineSmall.Active = false
+	shineSmall.Position = UDim2.fromOffset(math.max(8, math.round(px * 0.28)), math.max(3, math.round(px * 0.13)))
+	shineSmall.Size = UDim2.fromOffset(shineSmallSz, shineSmallSz)
+	shineSmall.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	shineSmall.BackgroundTransparency = 0.12
+	shineSmall.BorderSizePixel = 0
+	shineSmall.Parent = outerRing
+	makeCorner(shineSmall, 99)
+
+	return outerRing
 end
+
+local buildZeroSnowVectorEmblem = buildZeroSnowVectorIcon
 
 function RayfieldLib:CreateWindow(config)
 	local cfg = config or {}
@@ -732,9 +1023,9 @@ function RayfieldLib:CreateWindow(config)
 		miniLogo.Image = resolvedIconAsset
 		miniLogo.ScaleType = Enum.ScaleType.Fit
 		miniLogo.Parent = brandBadge
-		makeCorner(miniLogo, 999)
+		makeCorner(miniLogo, 8)
 	else
-		buildZeroSnowVectorEmblem(brandBadge, 30, true)
+		buildZeroSnowVectorIcon(brandBadge, 30, false)
 	end
 
 	local titleLabel = Instance.new("TextLabel")
@@ -782,7 +1073,7 @@ function RayfieldLib:CreateWindow(config)
 		btn.BackgroundTransparency = 0.12
 		btn.Text = text
 		btn.Font = Enum.Font.GothamBold
-		btn.TextSize = if width > 32 then 11 else 14
+		btn.TextSize = ((width > 32) and (11) or (14))
 		btn.TextColor3 = THEME.SubText
 		btn.AutoButtonColor = false
 		btn.Parent = topbar
@@ -808,19 +1099,31 @@ function RayfieldLib:CreateWindow(config)
 	local minimizeBtn = makeHeaderBtn("−", 28, -46, THEME.AccentLight)
 	minimizeBtn.Name = "MinimizeBtn"
 
-	-- Floating circular ZeroSnow toggle button (100% transparent backdrop, clamped to screen bounds)
+	-- Floating Cartoon Rounded-Square ZeroSnow toggle button (cel-shaded square badge, clamped to screen bounds)
 	local togglePill = Instance.new("TextButton")
 	togglePill.Name = "TogglePill"
 	togglePill.Active = true
 	togglePill.Position = UDim2.fromOffset(14, 100)
-	togglePill.Size = UDim2.fromOffset(58, 58)
-	togglePill.BackgroundTransparency = 1
+	togglePill.Size = UDim2.new(0, 54, 0, 54)
+	togglePill.BackgroundColor3 = Color3.fromRGB(16, 30, 52)
+	togglePill.BackgroundTransparency = 0
 	togglePill.BorderSizePixel = 0
 	togglePill.Text = ""
 	togglePill.AutoButtonColor = false
 	togglePill.Visible = false
 	togglePill.Parent = screenGui
-	makeCorner(togglePill, 999)
+
+	local toggleCorner = Instance.new("UICorner")
+	toggleCorner.CornerRadius = UDim.new(0, 14)
+	toggleCorner.Parent = togglePill
+
+	local toggleStroke = Instance.new("UIStroke")
+	toggleStroke.Name = "ToggleStroke"
+	toggleStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	toggleStroke.Thickness = 3.2
+	toggleStroke.Color = Color3.fromRGB(56, 228, 255)
+	toggleStroke.Transparency = 0
+	toggleStroke.Parent = togglePill
 
 	local zeroSnowLogo = Instance.new("ImageLabel")
 	zeroSnowLogo.Name = "ZeroSnowLogo"
@@ -828,12 +1131,14 @@ function RayfieldLib:CreateWindow(config)
 	zeroSnowLogo.BackgroundTransparency = 1
 	zeroSnowLogo.AnchorPoint = Vector2.new(0.5, 0.5)
 	zeroSnowLogo.Position = UDim2.fromScale(0.5, 0.5)
-	zeroSnowLogo.Size = UDim2.fromScale(1, 1)
+	zeroSnowLogo.Size = UDim2.new(1, -4, 1, -4)
 	zeroSnowLogo.ScaleType = Enum.ScaleType.Fit
 	zeroSnowLogo.Parent = togglePill
-	makeCorner(zeroSnowLogo, 999)
+	local logoCorner = Instance.new("UICorner")
+	logoCorner.CornerRadius = UDim.new(0, 12)
+	logoCorner.Parent = zeroSnowLogo
 
-	local vectorToggleFallback = buildZeroSnowVectorEmblem(togglePill, 54, true)
+	local vectorToggleFallback = buildZeroSnowVectorIcon(togglePill, 46, false)
 	if resolvedIconAsset then
 		zeroSnowLogo.Image = resolvedIconAsset
 		zeroSnowLogo.Visible = true
@@ -842,6 +1147,50 @@ function RayfieldLib:CreateWindow(config)
 		zeroSnowLogo.Image = ""
 		zeroSnowLogo.Visible = false
 		vectorToggleFallback.Visible = true
+	end
+
+	local cartoonRim = Instance.new("Frame")
+	cartoonRim.Name = "CartoonRim"
+	cartoonRim.Active = false
+	cartoonRim.Size = UDim2.new(1, -6, 1, -6)
+	cartoonRim.Position = UDim2.new(0, 3, 0, 3)
+	cartoonRim.BackgroundTransparency = 1
+	cartoonRim.BorderSizePixel = 0
+	cartoonRim.ZIndex = 4
+	cartoonRim.Parent = togglePill
+	local cartoonRimCorner = Instance.new("UICorner")
+	cartoonRimCorner.CornerRadius = UDim.new(0, 11)
+	cartoonRimCorner.Parent = cartoonRim
+	local cartoonRimStroke = Instance.new("UIStroke")
+	cartoonRimStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	cartoonRimStroke.Thickness = 2
+	cartoonRimStroke.Color = Color3.fromRGB(8, 15, 28)
+	cartoonRimStroke.Transparency = 0
+	cartoonRimStroke.Parent = cartoonRim
+
+	local cartoonGloss = Instance.new("Frame")
+	cartoonGloss.Name = "CartoonGloss"
+	cartoonGloss.Active = false
+	cartoonGloss.Size = UDim2.new(1, -14, 0, 8)
+	cartoonGloss.Position = UDim2.new(0, 7, 0, 5)
+	cartoonGloss.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	cartoonGloss.BackgroundTransparency = 0.78
+	cartoonGloss.BorderSizePixel = 0
+	cartoonGloss.ZIndex = 5
+	cartoonGloss.Parent = togglePill
+	local cartoonGlossCorner = Instance.new("UICorner")
+	cartoonGlossCorner.CornerRadius = UDim.new(0, 6)
+	cartoonGlossCorner.Parent = cartoonGloss
+
+	if not isTouchOnly then
+		track(togglePill.MouseEnter:Connect(function()
+			tween(togglePill, TWEEN_FAST, { BackgroundColor3 = Color3.fromRGB(24, 46, 78) })
+			tween(toggleStroke, TWEEN_FAST, { Color = Color3.fromRGB(74, 245, 162), Thickness = 3.5 })
+		end))
+		track(togglePill.MouseLeave:Connect(function()
+			tween(togglePill, TWEEN_FAST, { BackgroundColor3 = Color3.fromRGB(16, 30, 52) })
+			tween(toggleStroke, TWEEN_FAST, { Color = Color3.fromRGB(56, 228, 255), Thickness = 3.2 })
+		end))
 	end
 
 	-- Body container
@@ -1176,6 +1525,11 @@ function RayfieldLib:CreateWindow(config)
 			if os.clock() < syntheticClickBlockedUntil then
 				return
 			end
+			if input.UserInputType == Enum.UserInputType.MouseButton2 then
+				Window:SetVisible(true)
+				Window:Center()
+				return
+			end
 			if not pillInput and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
 				pillInput = input
 				pillDragMoved = false
@@ -1199,7 +1553,7 @@ function RayfieldLib:CreateWindow(config)
 				return
 			end
 			local delta = input.Position - pillDragStart
-			if delta.Magnitude > 10 then
+			if delta.Magnitude > 6 then
 				pillDragMoved = true
 			end
 			if pillDragMoved then
@@ -1304,7 +1658,7 @@ function RayfieldLib:CreateWindow(config)
 		if durationOrFalse == false or durationOrFalse == nil then
 			syntheticClickBlockedUntil = 0
 		else
-			local dur = if type(durationOrFalse) == "number" then durationOrFalse else 0.08
+			local dur = ((type(durationOrFalse) == "number") and (durationOrFalse) or (0.08))
 			syntheticClickBlockedUntil = math.max(syntheticClickBlockedUntil, os.clock() + dur)
 		end
 	end
@@ -1313,7 +1667,7 @@ function RayfieldLib:CreateWindow(config)
 		if destroyed or not screenGui.Enabled then
 			return false
 		end
-		local target: GuiObject? = if isVisible and mainFrame.Visible then mainFrame elseif togglePill.Visible then togglePill else nil
+		local target: GuiObject? = (isVisible and mainFrame.Visible and mainFrame) or (togglePill.Visible and togglePill) or nil
 		if not target then
 			return false
 		end
@@ -1327,8 +1681,8 @@ function RayfieldLib:CreateWindow(config)
 			return
 		end
 		isMinimized = minimized
-		minimizeBtn.Text = if minimized then "+" else "−"
-		currentWindowH = if minimized then TOPBAR_H else WINDOW_H
+		minimizeBtn.Text = ((minimized) and ("+") or ("−"))
+		currentWindowH = ((minimized) and (TOPBAR_H) or (WINDOW_H))
 		bodyFrame.Visible = not minimized
 		if minimized and activeDropdownClose then
 			activeDropdownClose()
@@ -1504,17 +1858,17 @@ function RayfieldLib:CreateWindow(config)
 			if wasVisible ~= active then
 				item.page.Visible = active
 				item.grad.Enabled = active
-				item.button.Font = if active then Enum.Font.GothamBold else Enum.Font.GothamSemibold
+				item.button.Font = ((active) and (Enum.Font.GothamBold) or (Enum.Font.GothamSemibold))
 				tween(item.button, TWEEN_FAST, {
-					BackgroundColor3 = if active then THEME.CardActive else THEME.SidebarBg,
-					BackgroundTransparency = if active then 0 else 1,
-					TextColor3 = if active then THEME.Text else THEME.SubText,
+					BackgroundColor3 = ((active) and (THEME.CardActive) or (THEME.SidebarBg)),
+					BackgroundTransparency = ((active) and (0) or (1)),
+					TextColor3 = ((active) and (THEME.Text) or (THEME.SubText)),
 				})
 				tween(item.stroke, TWEEN_FAST, {
-					Transparency = if active then 0.5 else 1,
+					Transparency = ((active) and (0.5) or (1)),
 				})
 				tween(item.indicator, TWEEN_FAST, {
-					BackgroundTransparency = if active then 0 else 1,
+					BackgroundTransparency = ((active) and (0) or (1)),
 				})
 			end
 		end
@@ -1617,7 +1971,7 @@ function RayfieldLib:CreateWindow(config)
 
 		local scrollLockCount = 0
 		local function setScrollLock(locked: boolean)
-			scrollLockCount = math.max(0, scrollLockCount + (if locked then 1 else -1))
+			scrollLockCount = math.max(0, scrollLockCount + (((locked) and (1) or (-1))))
 			page.ScrollingEnabled = (scrollLockCount == 0)
 		end
 
@@ -1792,9 +2146,7 @@ function RayfieldLib:CreateWindow(config)
 					return
 				end
 				local sc = math.max(0.1, uiScale.Scale)
-				local unscaledW = if inner.AbsoluteSize.X > 60
-					then math.floor(inner.AbsoluteSize.X / sc) - 4
-					else (WINDOW_W - SIDEBAR_W - 70)
+				local unscaledW = (inner.AbsoluteSize.X > 60) and (math.floor(inner.AbsoluteSize.X / sc) - 4) or (WINDOW_W - SIDEBAR_W - 70)
 				local wrapW = math.max(180, unscaledW)
 				local sz = TextService:GetTextSize(pBody.Text, 12, Enum.Font.Gotham, Vector2.new(wrapW, 20000))
 				local bodyH = math.max(16, math.ceil(sz.Y) + 4)
@@ -1830,7 +2182,7 @@ function RayfieldLib:CreateWindow(config)
 
 		function Tab:CreateButton(btnCfg: { Name: string, Description: string?, AccentColor: Color3?, BadgeText: string?, Callback: (() -> ())? })
 			local hasDesc = btnCfg.Description ~= nil and btnCfg.Description ~= ""
-			local height = if hasDesc then 52 else 40
+			local height = ((hasDesc) and (52) or (40))
 			local accentCol = btnCfg.AccentColor or THEME.Accent
 
 			local btn = Instance.new("TextButton")
@@ -1842,13 +2194,13 @@ function RayfieldLib:CreateWindow(config)
 			btn.AutoButtonColor = false
 			btn.Parent = page
 			makeCorner(btn, 10)
-			local btnStroke = makeStroke(btn, if btnCfg.AccentColor then accentCol else THEME.StrokeMuted, 1, if btnCfg.AccentColor then 0.5 else 0.28)
+			local btnStroke = makeStroke(btn, ((btnCfg.AccentColor) and (accentCol) or (THEME.StrokeMuted)), 1, ((btnCfg.AccentColor) and (0.5) or (0.28)))
 
 			local lbl = Instance.new("TextLabel")
 			lbl.Active = false
 			lbl.BackgroundTransparency = 1
-			lbl.Position = UDim2.fromOffset(14, if hasDesc then 6 else 0)
-			lbl.Size = UDim2.new(1, -84, 0, if hasDesc then 20 else height)
+			lbl.Position = UDim2.fromOffset(14, ((hasDesc) and (6) or (0)))
+			lbl.Size = UDim2.new(1, -84, 0, ((hasDesc) and (20) or (height)))
 			lbl.Font = Enum.Font.GothamSemibold
 			lbl.Text = btnCfg.Name
 			lbl.TextColor3 = THEME.Text
@@ -1894,8 +2246,8 @@ function RayfieldLib:CreateWindow(config)
 				track(btn.MouseLeave:Connect(function()
 					tween(btn, TWEEN_FAST, { BackgroundColor3 = THEME.CardBg })
 					tween(btnStroke, TWEEN_FAST, {
-						Color = if btnCfg.AccentColor then accentCol else THEME.StrokeMuted,
-						Transparency = if btnCfg.AccentColor then 0.5 else 0.28,
+						Color = ((btnCfg.AccentColor) and (accentCol) or (THEME.StrokeMuted)),
+						Transparency = ((btnCfg.AccentColor) and (0.5) or (0.28)),
 					})
 				end))
 			end
@@ -1941,7 +2293,7 @@ function RayfieldLib:CreateWindow(config)
 			for idx, bInfo in ipairs(items) do
 				local accent = bInfo.Color or THEME.Accent
 				local hasTint = bInfo.Color ~= nil
-				local baseBg = if hasTint then THEME.TopbarBg else THEME.CardBg
+				local baseBg = ((hasTint) and (THEME.TopbarBg) or (THEME.CardBg))
 
 				local b = Instance.new("TextButton")
 				b.Size = UDim2.new(btnScale, -btnDeduction, 1, 0)
@@ -1950,14 +2302,14 @@ function RayfieldLib:CreateWindow(config)
 				b.BorderSizePixel = 0
 				b.Font = Enum.Font.GothamBold
 				b.Text = tostring(bInfo.Text or "Action")
-				b.TextColor3 = if hasTint then accent else THEME.Text
+				b.TextColor3 = ((hasTint) and (accent) or (THEME.Text))
 				b.TextSize = 12
 				b.TextTruncate = Enum.TextTruncate.AtEnd
 				b.AutoButtonColor = false
 				b.Parent = rowFrame
 				makeCorner(b, 8)
 				makePadding(b, 0, 0, 6, 6)
-				makeStroke(b, if hasTint then accent else THEME.StrokeMuted, 1, if hasTint then 0.45 else 0.3)
+				makeStroke(b, ((hasTint) and (accent) or (THEME.StrokeMuted)), 1, ((hasTint) and (0.45) or (0.3)))
 
 				if not isTouchOnly then
 					track(b.MouseEnter:Connect(function()
@@ -1971,7 +2323,7 @@ function RayfieldLib:CreateWindow(config)
 					tween(b, TWEEN_FAST, { BackgroundColor3 = accent, TextColor3 = THEME.WindowBg })
 					task.delay(0.14, function()
 						if b.Parent then
-							tween(b, TWEEN_FAST, { BackgroundColor3 = baseBg, TextColor3 = if hasTint then accent else THEME.Text })
+							tween(b, TWEEN_FAST, { BackgroundColor3 = baseBg, TextColor3 = ((hasTint) and (accent) or (THEME.Text ))})
 						end
 					end)
 					if bInfo.Callback then
@@ -1991,7 +2343,7 @@ function RayfieldLib:CreateWindow(config)
 		})
 			local value = tglCfg.CurrentValue == true
 			local hasDesc = tglCfg.Description ~= nil and tglCfg.Description ~= ""
-			local height = if hasDesc then 54 else 40
+			local height = ((hasDesc) and (54) or (40))
 
 			local card = Instance.new("TextButton")
 			card.Size = UDim2.new(1, 0, 0, height)
@@ -2002,13 +2354,13 @@ function RayfieldLib:CreateWindow(config)
 			card.AutoButtonColor = false
 			card.Parent = page
 			makeCorner(card, 10)
-			local cardStroke = makeStroke(card, if value then THEME.Accent else THEME.StrokeMuted, 1, if value then 0.48 else 0.28)
+			local cardStroke = makeStroke(card, ((value) and (THEME.Accent) or (THEME.StrokeMuted)), 1, ((value) and (0.48) or (0.28)))
 
 			local lbl = Instance.new("TextLabel")
 			lbl.Active = false
 			lbl.BackgroundTransparency = 1
-			lbl.Position = UDim2.fromOffset(14, if hasDesc then 7 else 0)
-			lbl.Size = UDim2.new(1, -76, 0, if hasDesc then 20 else height)
+			lbl.Position = UDim2.fromOffset(14, ((hasDesc) and (7) or (0)))
+			lbl.Size = UDim2.new(1, -76, 0, ((hasDesc) and (20) or (height)))
 			lbl.Font = Enum.Font.GothamSemibold
 			lbl.Text = tglCfg.Name
 			lbl.TextColor3 = THEME.Text
@@ -2037,11 +2389,11 @@ function RayfieldLib:CreateWindow(config)
 			switchTrack.AnchorPoint = Vector2.new(1, 0.5)
 			switchTrack.Position = UDim2.new(1, -12, 0.5, 0)
 			switchTrack.Size = UDim2.fromOffset(44, 24)
-			switchTrack.BackgroundColor3 = if value then THEME.Accent else THEME.ToggleOff
+			switchTrack.BackgroundColor3 = ((value) and (THEME.Accent) or (THEME.ToggleOff))
 			switchTrack.BorderSizePixel = 0
 			switchTrack.Parent = card
 			makeCorner(switchTrack, 12)
-			local trackStroke = makeStroke(switchTrack, if value then THEME.AccentFrost else THEME.StrokeMuted, 1, if value then 0.35 else 0.3)
+			local trackStroke = makeStroke(switchTrack, ((value) and (THEME.AccentFrost) or (THEME.StrokeMuted)), 1, ((value) and (0.35) or (0.3)))
 
 			local trackGrad = makeGradient(
 				switchTrack,
@@ -2056,7 +2408,7 @@ function RayfieldLib:CreateWindow(config)
 			local knob = Instance.new("Frame")
 			knob.Active = false
 			knob.AnchorPoint = Vector2.new(0, 0.5)
-			knob.Position = if value then UDim2.new(1, -21, 0.5, 0) else UDim2.new(0, 3, 0.5, 0)
+			knob.Position = ((value) and (UDim2.new(1, -21, 0.5, 0)) or (UDim2.new(0)), 3, 0.5, 0)
 			knob.Size = UDim2.fromOffset(18, 18)
 			knob.BackgroundColor3 = THEME.Knob
 			knob.BorderSizePixel = 0
@@ -2066,18 +2418,18 @@ function RayfieldLib:CreateWindow(config)
 			local function render()
 				trackGrad.Enabled = value
 				tween(switchTrack, TWEEN_FAST, {
-					BackgroundColor3 = if value then THEME.Accent else THEME.ToggleOff,
+					BackgroundColor3 = ((value) and (THEME.Accent) or (THEME.ToggleOff)),
 				})
 				tween(trackStroke, TWEEN_FAST, {
-					Color = if value then THEME.AccentFrost else THEME.StrokeMuted,
-					Transparency = if value then 0.35 else 0.3,
+					Color = ((value) and (THEME.AccentFrost) or (THEME.StrokeMuted)),
+					Transparency = ((value) and (0.35) or (0.3)),
 				})
 				tween(cardStroke, TWEEN_FAST, {
-					Color = if value then THEME.Accent else THEME.StrokeMuted,
-					Transparency = if value then 0.48 else 0.28,
+					Color = ((value) and (THEME.Accent) or (THEME.StrokeMuted)),
+					Transparency = ((value) and (0.48) or (0.28)),
 				})
 				tween(knob, TWEEN_FAST, {
-					Position = if value then UDim2.new(1, -21, 0.5, 0) else UDim2.new(0, 3, 0.5, 0),
+					Position = ((value) and (UDim2.new(1, -21, 0.5, 0)) or (UDim2.new(0)), 3, 0.5, 0),
 				})
 			end
 
@@ -2319,7 +2671,7 @@ function RayfieldLib:CreateWindow(config)
 			local options = drpCfg.Options
 			local isMulti = drpCfg.MultiSelect == true
 			local allowEmpty = isMulti and drpCfg.AllowEmpty == true
-			local selected = if allowEmpty then "" else (drpCfg.CurrentOption or options[1] or "")
+			local selected = ((allowEmpty) and ("") or ((drpCfg.CurrentOption or options[1] or "")))
 			local selectedMap: { [string]: boolean } = {}
 			local selectedOrder: { string } = {}
 
@@ -2506,7 +2858,7 @@ function RayfieldLib:CreateWindow(config)
 				sb.BorderSizePixel = 0
 				sb.ClearTextOnFocus = false
 				sb.Font = Enum.Font.Gotham
-				sb.PlaceholderText = drpCfg.SearchPlaceholder or (if isMulti then "Search options (tap to toggle)..." else "Search options...")
+				sb.PlaceholderText = drpCfg.SearchPlaceholder or (((isMulti) and ("Search options (tap to toggle)...") or ("Search options...")))
 				sb.PlaceholderColor3 = THEME.MutedText
 				sb.Text = ""
 				sb.TextColor3 = THEME.Text
@@ -2589,8 +2941,8 @@ function RayfieldLib:CreateWindow(config)
 				if isMulti then
 					selectedLbl.Text = formatMultiSummary()
 					local isEmpty = (#selectedOrder == 0 and allowEmpty)
-					selectedLbl.TextColor3 = if isEmpty then THEME.SubText else THEME.AccentLight
-					selBadgeStroke.Transparency = if isEmpty then 0.85 else 0.55
+					selectedLbl.TextColor3 = ((isEmpty) and (THEME.SubText) or (THEME.AccentLight))
+					selBadgeStroke.Transparency = ((isEmpty) and (0.85) or (0.55))
 					local orderIndex: { [string]: number } = {}
 					for idx, optName in ipairs(selectedOrder) do
 						orderIndex[optName] = idx
@@ -2598,15 +2950,15 @@ function RayfieldLib:CreateWindow(config)
 					local multiCount = #selectedOrder
 					for optName, optBtn in pairs(optButtons) do
 						local on = selectedMap[optName] == true
-						optBtn.BackgroundColor3 = if on then THEME.AccentDeep else THEME.ControlBg
-						optBtn.TextColor3 = if on then THEME.Text else THEME.SubText
+						optBtn.BackgroundColor3 = ((on) and (THEME.AccentDeep) or (THEME.ControlBg))
+						optBtn.TextColor3 = ((on) and (THEME.Text) or (THEME.SubText))
 						if optStrokes[optName] then
-							optStrokes[optName].Color = if on then THEME.Accent else THEME.StrokeMuted
-							optStrokes[optName].Transparency = if on then 0.35 else 0.65
+							optStrokes[optName].Color = ((on) and (THEME.Accent) or (THEME.StrokeMuted))
+							optStrokes[optName].Transparency = ((on) and (0.35) or (0.65))
 						end
 						if on then
 							local pos = orderIndex[optName]
-							local prefix = if multiCount > 1 and pos then ("[%d] "):format(pos) else "[+] "
+							local prefix = ((multiCount > 1 and pos) and (("[%d] "):format(pos)) or ("[+] "))
 							optBtn.Text = prefix .. optName
 						else
 							optBtn.Text = "[ ] " .. optName
@@ -2644,6 +2996,26 @@ function RayfieldLib:CreateWindow(config)
 				return out
 			end
 
+			local function resolveOptionKey(rawName: string): string?
+				if optButtons[rawName] then
+					return rawName
+				end
+				if string.upper(rawName) == "ALL" then
+					for _, optName in ipairs(options) do
+						if isAllStyleOption(optName) then
+							return optName
+						end
+					end
+				end
+				local suffix = "[" .. rawName .. "]"
+				for _, optName in ipairs(options) do
+					if string.find(optName, suffix, 1, true) ~= nil then
+						return optName
+					end
+				end
+				return nil
+			end
+
 			local handle = {}
 			function handle:Set(optionOrList: any, skipCallback: boolean?)
 				if isMulti then
@@ -2651,14 +3023,20 @@ function RayfieldLib:CreateWindow(config)
 					table.clear(selectedOrder)
 					if type(optionOrList) == "table" then
 						for _, optName in ipairs(optionOrList) do
-							if type(optName) == "string" and optButtons[optName] and not selectedMap[optName] then
-								selectedMap[optName] = true
-								table.insert(selectedOrder, optName)
+							if type(optName) == "string" then
+								local key = resolveOptionKey(optName)
+								if key and not selectedMap[key] then
+									selectedMap[key] = true
+									table.insert(selectedOrder, key)
+								end
 							end
 						end
-					elseif type(optionOrList) == "string" and optionOrList ~= "" and optButtons[optionOrList] then
-						selectedMap[optionOrList] = true
-						table.insert(selectedOrder, optionOrList)
+					elseif type(optionOrList) == "string" and optionOrList ~= "" then
+						local key = resolveOptionKey(optionOrList)
+						if key then
+							selectedMap[key] = true
+							table.insert(selectedOrder, key)
+						end
 					end
 					ensureNonEmptySelection()
 					refreshOptionVisuals()
@@ -2666,7 +3044,8 @@ function RayfieldLib:CreateWindow(config)
 						task.spawn(drpCfg.Callback, copySelectedOrder(), selected)
 					end
 				else
-					local option = tostring(optionOrList or "")
+					local rawOpt = tostring(optionOrList or "")
+					local option = resolveOptionKey(rawOpt) or rawOpt
 					if selected == option then
 						return
 					end
@@ -2689,7 +3068,7 @@ function RayfieldLib:CreateWindow(config)
 				if isMulti then
 					return copySelectedOrder()
 				end
-				return if selected ~= "" then { selected } else {}
+				return (selected ~= "") and { selected } or {}
 			end
 
 			local function setDropdownOpen(shouldOpen: boolean)
@@ -2702,11 +3081,11 @@ function RayfieldLib:CreateWindow(config)
 				local prevCanvasY = page.CanvasPosition.Y
 				open = shouldOpen
 				optionsFrame.Visible = open
-				arrowLbl.Text = if open then "▲" else "▼"
-				tween(wrapper, TWEEN_FAST, { BackgroundColor3 = if open then THEME.CardActive else THEME.CardBg })
+				arrowLbl.Text = ((open) and ("▲") or ("▼"))
+				tween(wrapper, TWEEN_FAST, { BackgroundColor3 = ((open) and (THEME.CardActive) or (THEME.CardBg ))})
 				tween(wrapStroke, TWEEN_FAST, {
-					Color = if open then THEME.Accent else THEME.StrokeMuted,
-					Transparency = if open then 0.38 else 0.28,
+					Color = ((open) and (THEME.Accent) or (THEME.StrokeMuted)),
+					Transparency = ((open) and (0.38) or (0.28)),
 				})
 				if open then
 					syncOptCanvas()
@@ -2743,7 +3122,7 @@ function RayfieldLib:CreateWindow(config)
 				optBtn.Text = optName
 				optBtn.TextSize = 12
 				optBtn.TextColor3 = THEME.SubText
-				optBtn.TextXAlignment = if isMulti then Enum.TextXAlignment.Left else Enum.TextXAlignment.Center
+				optBtn.TextXAlignment = ((isMulti) and (Enum.TextXAlignment.Left) or (Enum.TextXAlignment.Center))
 				optBtn.TextTruncate = Enum.TextTruncate.AtEnd
 				optBtn.AutoButtonColor = false
 				optBtn.Parent = optScroll
@@ -2837,7 +3216,7 @@ function RayfieldLib:CreateWindow(config)
 					end
 					ensureNonEmptySelection()
 				else
-					selected = kept[1] or (if allowEmpty then "" else (options[1] or ""))
+					selected = kept[1] or (((allowEmpty) and ("") or ((options[1] or ""))))
 				end
 				refreshOptionVisuals()
 				if drpCfg.Callback then
@@ -2865,7 +3244,7 @@ function RayfieldLib:CreateWindow(config)
 				clearBtn.BackgroundColor3 = THEME.InputBg
 				clearBtn.BorderSizePixel = 0
 				clearBtn.Font = Enum.Font.GothamBold
-				clearBtn.Text = if allowEmpty then "Clear All" else "Reset ALL"
+				clearBtn.Text = ((allowEmpty) and ("Clear All") or ("Reset ALL"))
 				clearBtn.TextColor3 = THEME.SubText
 				clearBtn.TextSize = 11
 				clearBtn.AutoButtonColor = false
@@ -10839,6 +11218,68 @@ function Automation:SetResearchConfirmDelay(sec: number)
 	researchConfig.ConfirmDelay = math.clamp(sec, 0, 20)
 end
 
+local function getServerNow(): number
+	local ok, nowVal = pcall(function()
+		return workspace:GetServerTimeNow()
+	end)
+	if ok and type(nowVal) == "number" then
+		return nowVal
+	end
+	return os.time()
+end
+
+local function getResearchingState(): { [string]: any }?
+	local researching = decodeAttrTable("Researching")
+	if type(researching) == "table" and researching.id then
+		return researching
+	end
+	local researchingMore = decodeAttrTable("ResearchingMore")
+	if type(researchingMore) == "table" then
+		for k, v in pairs(researchingMore) do
+			if type(v) == "table" then
+				return {
+					id = v.id or k,
+					ends = v.ends,
+				}
+			end
+		end
+	end
+	return nil
+end
+
+local function calculateFinishResearchCost(): (number, number, number, string?)
+	local GameData = getGameData()
+	local researchState = getResearchingState()
+	local entry = GameData and GameData.ResearchById and researchState and researchState.id and GameData.ResearchById[researchState.id] or nil
+	local level = (entry and tonumber(entry.level)) or 1
+	local timeLeft = researchState and math.max(0, (tonumber(researchState.ends) or 0) - getServerNow()) or 0
+
+	local cost: number? = nil
+	local moneyDataInst = ReplicatedStorage:FindFirstChild("MoneyData")
+	if moneyDataInst and moneyDataInst:IsA("ModuleScript") then
+		local okMd, MoneyData = pcall(require, moneyDataInst)
+		if okMd and type(MoneyData) == "table" and type(MoneyData.finishPrice) == "function" then
+			local okPrice, dynPrice = pcall(MoneyData.finishPrice, level, timeLeft)
+			if okPrice and type(dynPrice) == "number" and dynPrice > 0 then
+				cost = dynPrice
+			end
+		end
+	end
+
+	if not cost then
+		local base = 40000 + (tonumber(level) or 1) * 1000
+		local minsLeft = math.max(0, tonumber(timeLeft) or 0) / 60
+		cost = math.ceil((base + math.ceil(minsLeft) * 120) / 500) * 500
+	end
+
+	local rName = (entry and entry.name) or (researchState and researchState.id) or nil
+	return cost, level, math.ceil(timeLeft), if rName ~= nil then tostring(rName) else nil
+end
+
+function Automation:GetFinishResearchCost(): (number, number, number, string?)
+	return calculateFinishResearchCost()
+end
+
 function Automation:BuyFinishResearchNow(): (boolean, string)
 	if destroyed then
 		return false, "Menu unloaded"
@@ -10847,18 +11288,19 @@ function Automation:BuyFinishResearchNow(): (boolean, string)
 		return false, "Finish Research purchase already in progress..."
 	end
 
-	local researching = decodeAttrTable("Researching")
-	local researchingMore = decodeAttrTable("ResearchingMore")
-	local hasMore = false
-	for _, v in pairs(researchingMore) do
-		if type(v) == "table" then
-			hasMore = true
-			break
-		end
-	end
-	if not researching.id and not hasMore then
+	local researchState = getResearchingState()
+	if not researchState or not researchState.id then
 		lastResearchMsg = "No active research timer to finish"
 		return false, lastResearchMsg
+	end
+
+	local cost, level, _remainSec, rName = self:GetFinishResearchCost()
+	local money = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
+	local hasDev = ReplicatedStorage:FindFirstChild("DevTestAction") ~= nil
+	if money < cost and not hasDev then
+		local needMsg = string.format("Need $%d for Lv.%d Research Finish (have $%d)", cost, level, money)
+		lastResearchMsg = needMsg
+		return false, needMsg
 	end
 
 	buyFinishBusy = true
@@ -10869,15 +11311,36 @@ function Automation:BuyFinishResearchNow(): (boolean, string)
 		local moneyAction = ReplicatedStorage:FindFirstChild("MoneyAction")
 		if moneyAction and moneyAction:IsA("RemoteFunction") then
 			local okInv, buyOk, buyRes = safeInvokeServer(moneyAction, 2.0, "buy", "FinishResearch")
+			if not (okInv and buyOk) then
+				local errLow = string.lower(tostring(buyRes or buyOk or ""))
+				local needVisit = tostring(LocalPlayer:GetAttribute("CurrentDimension") or "") ~= "Citadel"
+					or string.find(errLow, "stand", 1, true) ~= nil
+					or string.find(errLow, "citadel", 1, true) ~= nil
+					or string.find(errLow, "close", 1, true) ~= nil
+					or string.find(errLow, "far", 1, true) ~= nil
+				if needVisit and materialDep and type(materialDep.TravelToCitadelStand) == "function" then
+					local leftHome = tostring(LocalPlayer:GetAttribute("CurrentDimension") or "") ~= "Citadel"
+					local okVisit = materialDep:TravelToCitadelStand("market")
+					if okVisit then
+						okInv, buyOk, buyRes = safeInvokeServer(moneyAction, 2.0, "buy", "FinishResearch")
+						if leftHome and economyConfig.AutoReturnAfterShop and type(materialDep.ForceSendHomeNow) == "function" then
+							task.wait(0.12)
+							materialDep:ForceSendHomeNow()
+						end
+					end
+				end
+			end
 			if okInv and buyOk then
 				finalOk = true
-				finalMsg = "Bought $20,000 Finish Research Now (Completed Remotely!)"
+				finalMsg = string.format("Finished %s (Lv.%d, $%d)!", tostring(rName or "Research"), level, cost)
 				lastResearchMsg = finalMsg
 				lastEconomyMsg = finalMsg
 				sendNotice("Remote Finish Research", finalMsg, Color3.fromRGB(52, 211, 153))
 				return
 			end
-			local errReason = if not okInv then tostring(buyRes or buyOk) else tostring(buyRes or "Need $20,000 Schmeckles")
+			local errReason = if not okInv
+				then tostring(buyRes or buyOk)
+				else tostring(buyRes or string.format("Need $%d for Lv.%d Research Finish (have $%d)", cost, level, money))
 			finalMsg = "Market FinishResearch: " .. errReason
 		end
 
@@ -10887,7 +11350,7 @@ function Automation:BuyFinishResearchNow(): (boolean, string)
 			local okDev, resDev = safeInvokeServer(devAct, 1.5, "finishresearch", {})
 			if okDev and resDev then
 				finalOk = true
-				finalMsg = "Finished active research instantly!"
+				finalMsg = string.format("Finished %s (Lv.%d, $%d)!", tostring(rName or "Research"), level, cost)
 				lastResearchMsg = finalMsg
 				sendNotice("Remote Finish Research", finalMsg, Color3.fromRGB(52, 211, 153))
 				return
@@ -10911,23 +11374,30 @@ function Automation:SetAutoBuyFinishResearch(enabled: boolean)
 	task.spawn(function()
 		local lastFailedId = ""
 		while researchConfig.AutoBuyFinish and myToken == autoBuyFinishToken and not destroyed do
-			local researching = decodeAttrTable("Researching")
-			local rId = tostring(researching.id or "")
-			local ends = tonumber(researching.ends) or 0
-			local remain = ends - workspace:GetServerTimeNow()
+			local researchState = getResearchingState()
+			local rId = tostring((researchState and researchState.id) or "")
+			local ends = tonumber(researchState and researchState.ends) or 0
+			local remain = ends - getServerNow()
 			local money = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
 			local hasDev = ReplicatedStorage:FindFirstChild("DevTestAction") ~= nil
-			if rId ~= "" and remain > 1.5 and (money >= 20000 or hasDev) then
-				local ok, msg = self:BuyFinishResearchNow()
-				if ok then
-					lastFailedId = ""
-					task.wait(0.8)
-				else
-					if lastFailedId ~= rId then
-						lastFailedId = rId
-						sendNotice("Auto Finish Research ($20k)", msg, Color3.fromRGB(251, 191, 36))
+			if rId ~= "" and remain > 1.5 then
+				local finishCost, rLevel = self:GetFinishResearchCost()
+				if money >= finishCost or hasDev then
+					local ok, msg = self:BuyFinishResearchNow()
+					if ok then
+						lastFailedId = ""
+						lastResearchMsg = string.format("Auto-bought Finish Research (Lv.%d • $%d)", rLevel, finishCost)
+						task.wait(0.8)
+					else
+						if lastFailedId ~= rId then
+							lastFailedId = rId
+							sendNotice(string.format("Auto Finish Research (Lv.%d • $%d)", rLevel, finishCost), msg, Color3.fromRGB(251, 191, 36))
+						end
+						task.wait(2.5)
 					end
-					task.wait(2.5)
+				else
+					lastResearchMsg = string.format("Waiting for $%d to finish Lv.%d research (have $%d)", finishCost, rLevel, money)
+					task.wait(1.0)
 				end
 			else
 				task.wait(1.0)
@@ -10943,7 +11413,7 @@ function Automation:GetResearchStatusText(): string
 	end
 
 	local known = decodeAttrTable("Research")
-	local researching = decodeAttrTable("Researching")
+	local activeState = getResearchingState()
 	local qi = tonumber(LocalPlayer:GetAttribute("QI")) or 0
 	local totalQi = tonumber(LocalPlayer:GetAttribute("TotalQI")) or 0
 	local lv = if gd.GeniusLevel then gd.GeniusLevel(totalQi) else 1
@@ -10962,21 +11432,22 @@ function Automation:GetResearchStatusText(): string
 	end
 	local doneCount = cachedResDoneCount
 
-	local activeStr = "None"
-	if researching.id then
-		local entry = gd.ResearchById and gd.ResearchById[researching.id]
-		local rName = if entry then entry.name else tostring(researching.id)
-		local ends = tonumber(researching.ends) or 0
-		local remain = math.max(0, math.floor(ends - workspace:GetServerTimeNow()))
-		activeStr = ("%s (%ds left)"):format(tostring(rName), remain)
+	local activeLine = "Active: None"
+	if activeState and activeState.id then
+		local finishCost, rLevel, remain, rName = self:GetFinishResearchCost()
+		if remain > 0 then
+			activeLine = string.format("Active: %s (Lv.%d • %ds left • Finish: $%d)", tostring(rName), rLevel, remain, finishCost)
+		else
+			activeLine = string.format("Active: %s (Lv.%d • 0s left)", tostring(rName), rLevel)
+		end
 	end
 
-	return ("Completed: %d/%d | Lv.%d | IQ: %d\nActive: %s\nStatus: %s"):format(
+	return ("Completed: %d/%d | Lv.%d | IQ: %d\n%s\nStatus: %s"):format(
 		doneCount,
 		totalCount,
 		lv,
 		qi,
-		activeStr,
+		activeLine,
 		lastResearchMsg
 	)
 end
@@ -11737,7 +12208,7 @@ local function getMoneyData(): any?
 end
 
 local FALLBACK_MARKET_SHOP_ITEMS = {
-	{ id = "FinishResearch", label = "Finish Research Now ($20,000) [FinishResearch]", price = 20000 },
+	{ id = "FinishResearch", label = "Finish Research Now (Level Scaled) [FinishResearch]", price = 41000 },
 	{ id = "Boost2xIQ", label = "2x IQ - 30 min ($15,000) [Boost2xIQ]", price = 15000 },
 	{ id = "Boost2xHarvest", label = "2x Harvest - 30 min ($9,000) [Boost2xHarvest]", price = 9000 },
 	{ id = "MegaSeeds", label = "Mega Seeds ($7,500) [MegaSeeds]", price = 7500 },
@@ -11752,14 +12223,17 @@ local FALLBACK_MARKET_SHOP_ITEMS = {
 
 local function getMarketShopCatalog(): { { id: string, label: string, price: number, standKind: string } }
 	local md = getMoneyData()
+	local dynFinishCost, dynFinishLv = calculateFinishResearchCost()
 	local out: { { id: string, label: string, price: number, standKind: string } } = {}
 	if md and type(md.SHOP) == "table" and #md.SHOP > 0 then
 		for _, entry in ipairs(md.SHOP) do
 			if type(entry) == "table" and entry.key then
 				local k = tostring(entry.key)
-				local p = tonumber(entry.price) or 0
+				local p = if k == "FinishResearch" then dynFinishCost else (tonumber(entry.price) or 0)
 				local priceFmt = if type(md.fmt) == "function" then md.fmt(p) else tostring(p)
-				local lbl = ("%s ($%s) [%s]"):format(tostring(entry.name or k), priceFmt, k)
+				local lbl = if k == "FinishResearch"
+					then ("%s (Lv.%d • $%s) [%s]"):format(tostring(entry.name or "Finish Research Now"), dynFinishLv, priceFmt, k)
+					else ("%s ($%s) [%s]"):format(tostring(entry.name or k), priceFmt, k)
 				local stand = if entry.serum then "serum" else "market"
 				table.insert(out, { id = k, label = lbl, price = p, standKind = stand })
 			end
@@ -11768,7 +12242,11 @@ local function getMarketShopCatalog(): { { id: string, label: string, price: num
 	if #out == 0 then
 		for _, entry in ipairs(FALLBACK_MARKET_SHOP_ITEMS) do
 			local stand = if entry.id == "Serum" then "serum" else "market"
-			table.insert(out, { id = entry.id, label = entry.label, price = entry.price, standKind = stand })
+			local p = if entry.id == "FinishResearch" then dynFinishCost else entry.price
+			local lbl = if entry.id == "FinishResearch"
+				then ("Finish Research Now (Lv.%d • $%d) [FinishResearch]"):format(dynFinishLv, dynFinishCost)
+				else entry.label
+			table.insert(out, { id = entry.id, label = lbl, price = p, standKind = stand })
 		end
 	end
 	return out
@@ -13942,10 +14420,29 @@ local mobConfig = {
 	MobEsp = false,
 	AutoPickupDrops = true,
 	NoOverheat = false,
+	AutoNoOverheat = false,
 	ShotMultiplier = 1,
+	BossAura = false,
+	BossAuraRange = 85,
+	LastAuraTargetName = "None",
+	Dodging = false,
 }
+local State = mobConfig
 
+local _burstRunning = false
 local isBurstingShot = false
+local bossAuraToken = 0
+local ArmAimRemote = ReplicatedStorage:FindFirstChild("ArmAim")
+local CyberArmRemote = ReplicatedStorage:FindFirstChild("CyberArm")
+local EvilTechRemote = ReplicatedStorage:FindFirstChild("EvilTech")
+local TimeKnifeRemote = ReplicatedStorage:FindFirstChild("TimeKnife")
+local lastServerArmAimAt = 0
+local lastArmToggleAt = 0
+local lastArmStrikeAt = 0
+local lastArmSlamAt = 0
+local lastEvilHackAt = 0
+local lastEvilBlastAt = 0
+local lastTimeKnifeAt = 0
 local burstToolConns: { RBXScriptConnection } = {}
 local burstCharConn: RBXScriptConnection? = nil
 
@@ -14098,7 +14595,7 @@ local lastHuntDim: any = nil
 local function getSafeRayParams(char: Model?): RaycastParams
 	if char ~= cachedRayChar then
 		cachedRayChar = char
-		sharedSafeRayParams.FilterDescendantsInstances = if char then { char } else {}
+		sharedSafeRayParams.FilterDescendantsInstances = (char and { char } or {})
 	end
 	return sharedSafeRayParams
 end
@@ -14172,7 +14669,7 @@ local function decodeAttrTable(attrName: string): { [any]: any }
 	local ok, res = pcall(function()
 		return HttpService:JSONDecode(raw)
 	end)
-	local decoded = if ok and type(res) == "table" then res else {}
+	local decoded = (ok and type(res) == "table") and res or {}
 	attrRawCache[attrName] = raw
 	attrDecCache[attrName] = decoded
 	return decoded
@@ -14225,38 +14722,115 @@ local function isSafePointInWorld(pos: Vector3, allowAirFallback: boolean?): (bo
 	return false, nil
 end
 
-local function isHostileMob(m: Instance): (boolean, string, Humanoid?, BasePart?)
-	if not m or not m:IsA("Model") or not m:IsDescendantOf(workspace) then
-		return false, "", nil, nil
+local RAID_BOSS_NAMES: { [string]: boolean } = {
+	RickPrime = true,
+	TheCollective = true,
+	EvilRick = true,
+	EvilMorty = true,
+}
+
+local function isRaidBossModel(model: Instance): boolean
+	if not model or not model:IsA("Model") then
+		return false
 	end
-	if m == LocalPlayer.Character or Players:GetPlayerFromCharacter(m) then
-		return false, "", nil, nil
+	return (model:GetAttribute("BossName") ~= nil)
+		or (model:GetAttribute("BossHealth") ~= nil)
+		or (model.Name == "RickPrime" or model.Name == "TheCollective" or model.Name == "EvilRick" or model.Name == "EvilMorty")
+end
+
+local function isHostileMob(model: Instance): (boolean, string, Humanoid?, BasePart?, number, number, boolean, any)
+	if not model or not model:IsA("Model") or not model:IsDescendantOf(workspace) then
+		return false, "", nil, nil, 0, 0, false, nil
 	end
-	if m.Name == "FloatingClone" or isHouseDescendant(m) then
-		return false, "", nil, nil
+	if model == LocalPlayer.Character or Players:GetPlayerFromCharacter(model) then
+		return false, "", nil, nil, 0, 0, false, nil
+	end
+	if model.Name == "FloatingClone" or isHouseDescendant(model) then
+		return false, "", nil, nil, 0, 0, false, nil
 	end
 
-	local hum = m:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.Health <= 0 then
-		return false, "", nil, nil
+	local bossPhase = model:GetAttribute("BossPhase")
+	if bossPhase == "SHIELDED" or bossPhase == "CONTROLLED" then
+		return false, "", nil, nil, 0, 0, false, bossPhase
 	end
 
-	local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChild("Torso") or m:FindFirstChild("UpperTorso") or m:FindFirstChild("Head")
-	if not root or not root:IsA("BasePart") then
-		return false, "", nil, nil
-	end
+	local isBoss = (model:GetAttribute("BossName") ~= nil)
+		or (model:GetAttribute("BossHealth") ~= nil)
+		or (model.Name == "RickPrime" or model.Name == "TheCollective" or model.Name == "EvilRick" or model.Name == "EvilMorty")
 
 	local gd = getGameData()
-	local isTaggedEnemy = CollectionService:HasTag(m, "Enemy")
-	local hasEnemyAttr = m:GetAttribute("Enemy") ~= nil or m:GetAttribute("EnemyType") ~= nil or m:GetAttribute("EnemyId") ~= nil or m:GetAttribute("HuntTarget") ~= nil
-	local enemyKey = tostring(m:GetAttribute("EnemyType") or m:GetAttribute("EnemyId") or m.Name)
-	local knownInData = (gd and gd.Enemies and gd.Enemies[enemyKey] ~= nil) or false
+	local EnemiesData = gd and gd.Enemies
+	local isTaggedEnemy = CollectionService:HasTag(model, "Enemy")
+	local hasEnemyAttr = model:GetAttribute("Enemy") ~= nil
+		or model:GetAttribute("EnemyType") ~= nil
+		or model:GetAttribute("EnemyId") ~= nil
+		or model:GetAttribute("HuntTarget") ~= nil
+		or model:GetAttribute("EnemyHP") ~= nil
+	local enemyKey = tostring(model:GetAttribute("BossName") or model:GetAttribute("EnemyType") or model:GetAttribute("EnemyId") or model.Name)
+	local knownInData = (EnemiesData and (EnemiesData[enemyKey] ~= nil or EnemiesData[model.Name] ~= nil)) or false
 
-	if not (isTaggedEnemy or hasEnemyAttr or knownInData) then
-		return false, "", nil, nil
+	if not (isBoss or isTaggedEnemy or hasEnemyAttr or knownInData) then
+		return false, "", nil, nil, 0, 0, false, bossPhase
 	end
 
-	return true, enemyKey, hum, root
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local bossHpAttr = model:GetAttribute("BossHealth")
+	local bossMaxAttr = model:GetAttribute("BossMax")
+	local enemyHpAttr = model:GetAttribute("EnemyHP")
+	local hpVal = 0
+	local maxHpVal = 100
+
+	if bossHpAttr ~= nil then
+		local bHp = tonumber(bossHpAttr) or 0
+		local bMax = tonumber(bossMaxAttr) or (hum and hum.MaxHealth) or math.max(bHp, 1000)
+		if bossMaxAttr ~= nil and bHp <= 0 then
+			return false, "", nil, nil, 0, 0, false, bossPhase
+		end
+		if bHp > 0 then
+			hpVal = bHp
+			maxHpVal = math.max(bHp, bMax)
+		elseif enemyHpAttr ~= nil and (tonumber(enemyHpAttr) or 0) > 0 then
+			hpVal = tonumber(enemyHpAttr) or 0
+			maxHpVal = tonumber(model:GetAttribute("EnemyMaxHP")) or math.max(hpVal, 100)
+		elseif hum and hum.Health > 0 then
+			hpVal = hum.Health
+			maxHpVal = math.max(hum.Health, hum.MaxHealth)
+		else
+			return false, "", nil, nil, 0, 0, false, bossPhase
+		end
+	elseif enemyHpAttr ~= nil then
+		local eHp = tonumber(enemyHpAttr) or 0
+		if eHp <= 0 then
+			return false, "", nil, nil, 0, 0, false, bossPhase
+		end
+		hpVal = eHp
+		maxHpVal = tonumber(model:GetAttribute("EnemyMaxHP")) or (hum and hum.MaxHealth) or math.max(eHp, 100)
+	elseif hum then
+		if hum.Health <= 0 then
+			return false, "", nil, nil, 0, 0, false, bossPhase
+		end
+		hpVal = hum.Health
+		maxHpVal = math.max(1, hum.MaxHealth)
+	elseif isBoss then
+		hpVal = 1000
+		maxHpVal = 1000
+	else
+		return false, "", nil, nil, 0, 0, false, bossPhase
+	end
+
+	local root = model:FindFirstChild("HumanoidRootPart")
+		or model.PrimaryPart
+		or model:FindFirstChild("Torso")
+		or model:FindFirstChild("UpperTorso")
+		or model:FindFirstChild("Head")
+		or model:FindFirstChild("Core")
+		or model:FindFirstChildWhichIsA("BasePart")
+	if not root or not root:IsA("BasePart") then
+		return false, "", nil, nil, 0, 0, false, bossPhase
+	end
+
+	local humOrProxy: any = hum or { Health = hpVal, MaxHealth = maxHpVal }
+	return true, enemyKey, humOrProxy, root, hpVal, maxHpVal, isBoss, bossPhase
 end
 
 local function isEnemyFilterMatch(filterSpec: (string | { [string]: boolean })?, eId: string, modelName: string): boolean
@@ -14286,27 +14860,27 @@ local function getHuntFilterLabel(): string
 	return ("%s, %s +%d"):format(mobConfig.HuntFilterList[1], mobConfig.HuntFilterList[2], #mobConfig.HuntFilterList - 2)
 end
 
-local function scanMobs(filterEnemyId: (string | { [string]: boolean })?, maxDist: number?, requireSafeBounds: boolean?, ignoreSkipped: boolean?): ({ { model: Model, id: string, displayName: string, hum: Humanoid, root: BasePart, dist: number, isRanged: boolean } }, number)
+local function scanMobs(filterEnemyId: (string | { [string]: boolean })?, maxDist: number?, requireSafeBounds: boolean?, ignoreSkipped: boolean?): ({ { model: Model, id: string, name: string, displayName: string, hum: Humanoid, root: BasePart, pos: Vector3, dist: number, hp: number, maxHp: number, isRanged: boolean, isBoss: boolean, bossPhase: any } }, number)
 	local _, _, myRoot = getCharParts()
-	local originPos = if myRoot then myRoot.Position else (workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position or Vector3.zero)
+	local originPos = (myRoot and myRoot.Position) or (workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position or Vector3.zero)
 	local limit = maxDist or mobConfig.MaxHuntDist
 	local gd = getGameData()
-	local nowSkip = if ignoreSkipped then os.clock() else 0
+	local nowSkip = (ignoreSkipped and os.clock() or 0)
 
 	local seen: { [Model]: boolean } = {}
 	local out = {}
 	local skippedCount = 0
 
-	local function consider(m: Instance)
-		if not m:IsA("Model") or seen[m] then
+	local function consider(m: Instance?)
+		if not m or not m:IsA("Model") or seen[m] then
 			return
 		end
 		seen[m] = true
-		local okMob, eId, hum, mRoot = isHostileMob(m)
+		local okMob, eId, hum, mRoot, hpVal, maxHpVal, isBoss, bossPhase = isHostileMob(m)
 		if not okMob or not hum or not mRoot then
 			return
 		end
-		if not isEnemyFilterMatch(filterEnemyId, eId, m.Name) then
+		if not isBoss and not isEnemyFilterMatch(filterEnemyId, eId, m.Name) then
 			return
 		end
 		local dist = (mRoot.Position - originPos).Magnitude
@@ -14327,42 +14901,87 @@ local function scanMobs(filterEnemyId: (string | { [string]: boolean })?, maxDis
 			skippedMobs[m] = nil
 		end
 
-		local meta = gd and gd.Enemies and gd.Enemies[eId]
-		local dName = if meta and meta.name then tostring(meta.name) else eId
-		local isRanged = meta and meta.attack == "ranged" or false
+		local meta = gd and gd.Enemies and (gd.Enemies[eId] or gd.Enemies[m.Name])
+		local bossNameAttr = m:GetAttribute("BossName")
+		local dName = eId
+		if bossNameAttr ~= nil and tostring(bossNameAttr) ~= "" then
+			dName = tostring(bossNameAttr)
+		elseif meta and meta.name then
+			dName = tostring(meta.name)
+		end
+		local isRanged = (meta and meta.attack == "ranged") or isBoss or false
 		table.insert(out, {
 			model = m,
 			id = eId,
+			name = dName,
 			displayName = dName,
 			hum = hum,
 			root = mRoot,
+			pos = mRoot.Position,
 			dist = dist,
+			hp = hpVal,
+			maxHp = maxHpVal,
 			isRanged = isRanged,
+			isBoss = isBoss,
+			bossPhase = bossPhase,
 		})
+	end
+
+	local function scanContainerModels(container: Instance?, depth: number)
+		if not container or depth > 3 then
+			return
+		end
+		for _, ch in ipairs(container:GetChildren()) do
+			if ch:IsA("Model") then
+				consider(ch)
+				if depth < 2 and (ch.Name == "Arena" or ch:GetAttribute("BossName") == nil) then
+					scanContainerModels(ch, depth + 1)
+				end
+			elseif ch:IsA("Folder") then
+				scanContainerModels(ch, depth + 1)
+			end
+		end
 	end
 
 	for _, tagged in ipairs(CollectionService:GetTagged("Enemy")) do
 		consider(tagged)
 	end
-	if #out == 0 and skippedCount == 0 then
-		local now = os.clock()
-		if now - lastFallbackMobScanClock >= 2.5 then
-			lastFallbackMobScanClock = now
-			for _, ch in ipairs(workspace:GetChildren()) do
-				if ch:IsA("Model") then
+
+	-- Always scan known Raid Boss containers (Dim_PrimeLair, Dim_Collective, Dim_EvilMorty)
+	local raidContainers = {
+		workspace:FindFirstChild("Dim_PrimeLair"),
+		workspace:FindFirstChild("Dim_Collective"),
+		workspace:FindFirstChild("Dim_EvilMorty"),
+	}
+	for _, rc in ipairs(raidContainers) do
+		if rc then
+			scanContainerModels(rc, 1)
+		end
+	end
+
+	-- Also scan workspace children & dimension folders for untagged bosses or mobs holding BossName/BossHealth/Enemy attributes
+	local now = os.clock()
+	if #out == 0 or (now - lastFallbackMobScanClock >= 0.45) then
+		lastFallbackMobScanClock = now
+		for _, ch in ipairs(workspace:GetChildren()) do
+			if ch:IsA("Model") then
+				if isRaidBossModel(ch) or ch:GetAttribute("Enemy") ~= nil or ch:GetAttribute("EnemyHP") ~= nil then
 					consider(ch)
-				elseif ch:IsA("Folder") or ch.Name:sub(1, 4) == "Dim_" or ch.Name:sub(1, 5) == "Proc_" then
-					for _, sub in ipairs(ch:GetChildren()) do
-						if sub:IsA("Model") then
-							consider(sub)
-						end
-					end
+				elseif #out == 0 then
+					consider(ch)
+				end
+			elseif ch:IsA("Folder") or ch.Name:sub(1, 4) == "Dim_" or ch.Name:sub(1, 5) == "Proc_" then
+				if ch.Name ~= "Dim_PrimeLair" and ch.Name ~= "Dim_Collective" and ch.Name ~= "Dim_EvilMorty" then
+					scanContainerModels(ch, 1)
 				end
 			end
 		end
 	end
 
 	table.sort(out, function(a, b)
+		if a.isBoss ~= b.isBoss then
+			return a.isBoss == true
+		end
 		return a.dist < b.dist
 	end)
 	return out, skippedCount
@@ -14590,12 +15209,14 @@ local function stepGuardian(dt: number)
 
 		local needVoidRescue = false
 		if not inOrbit and not hum.SeatPart and LocalPlayer:GetAttribute("JetsFlying") ~= true then
-			local safeCheck = if matMod and type(matMod.IsPositionSafeForMove) == "function"
-				then select(1, matMod:IsPositionSafeForMove(root.Position, false))
-				else (root.Position.Y > -20500)
-			local dimAlt = if matMod and type(matMod.GetDimensionAltitude) == "function"
-				then matMod:GetDimensionAltitude(root.Position)
-				else nil
+			local safeCheck = (root.Position.Y > -20500)
+			if matMod and type(matMod.IsPositionSafeForMove) == "function" then
+				safeCheck = select(1, matMod:IsPositionSafeForMove(root.Position, false))
+			end
+			local dimAlt = nil
+			if matMod and type(matMod.GetDimensionAltitude) == "function" then
+				dimAlt = matMod:GetDimensionAltitude(root.Position)
+			end
 			if not safeCheck then
 				needVoidRescue = true
 			else
@@ -14652,39 +15273,46 @@ local function getMobAimPart(targetModel: Model?, fallbackRoot: BasePart?): Base
 	return fallbackRoot or targetModel.PrimaryPart
 end
 
+local syncServerAimToPosition: (Vector3, boolean?) -> ()
+
 local function uninstallAimHook()
 	currentAimModel = nil
 	currentAimPart = nil
 	pcall(function()
 		LocalPlayer:SetAttribute("AimCenter", nil)
 	end)
-	if ourAimLockFn and rawget(_G, "PG_AimLock") == ourAimLockFn then
-		rawset(_G, "PG_AimLock", savedPrevAimLock)
+	if not State.BossAura then
+		if ourAimLockFn and rawget(_G, "PG_AimLock") == ourAimLockFn then
+			rawset(_G, "PG_AimLock", savedPrevAimLock)
+		elseif typeof(rawget(_G, "PG_AimLock")) == "Vector3" then
+			_G.PG_AimLock = nil
+			rawset(_G, "PG_AimLock", nil)
+		end
 	end
 	ourAimLockFn = nil
 	savedPrevAimLock = nil
 end
 
 local function installAimHook()
+	if State.BossAura then
+		return
+	end
 	if ourAimLockFn and rawget(_G, "PG_AimLock") == ourAimLockFn then
 		return
 	end
 	local existing = rawget(_G, "PG_AimLock")
-	if existing ~= nil and existing ~= ourAimLockFn then
+	if existing ~= nil and existing ~= ourAimLockFn and typeof(existing) ~= "Vector3" then
 		savedPrevAimLock = existing
 	end
 	ourAimLockFn = function(): Vector3?
 		if not destroyed and (mobConfig.AutoAim or mobConfig.AutoHunt) and currentAimModel and currentAimModel.Parent then
-			local mh = currentAimModel:FindFirstChildOfClass("Humanoid")
-			if mh and mh.Health > 0 then
-				local p = currentAimPart
-				if not p or not p.Parent then
-					p = getMobAimPart(currentAimModel, nil)
-					currentAimPart = p
-				end
-				if p then
-					return p.Position
-				end
+			local p = currentAimPart
+			if not p or not p.Parent then
+				p = getMobAimPart(currentAimModel, nil)
+				currentAimPart = p
+			end
+			if p then
+				return p.Position
 			end
 		end
 		if type(savedPrevAimLock) == "function" then
@@ -14872,16 +15500,16 @@ local function findBestAttackSpot(
 	local horizDist = flatDiff.Magnitude
 
 	-- Fast path: if already within engagement range, clear of walls, and has 2-way LOS, keep stationary aim
-	local maxStand = if isMelee then 8.5 else (wantDist + 2.5)
+	local maxStand = (isMelee and 8.5 or (wantDist + 2.5))
 	if horizDist <= maxStand and math.abs(root.Position.Y - mobPos.Y) <= 12 then
 		if isSpotFreeOfSolidWall(root.Position, char, targetModel) and hasClearShotToTarget(root.Position, targetModel, targetRoot, char) then
-			local keepDir = if horizDist > 0.4 then flatDiff.Unit else preferredDir
+			local keepDir = (horizDist > 0.4 and flatDiff.Unit or preferredDir)
 			return root.Position, true, keepDir
 		end
 	end
 
 	local baseDir = Vector3.new(preferredDir.X, 0, preferredDir.Z)
-	baseDir = if baseDir.Magnitude > 0.2 then baseDir.Unit else Vector3.new(0, 0, 1)
+	baseDir = (baseDir.Magnitude > 0.2 and baseDir.Unit or Vector3.new(0, 0, 1))
 
 	local radii: { number }
 	if isMelee then
@@ -14971,17 +15599,7 @@ local function applyAimToTarget(targetModel: Model, targetRoot: BasePart, aimCam
 
 	local aimPos = aimPart.Position
 	local char, _, root = getCharParts()
-	-- Only rotate character body when Legacy Camera Lock or AutoHunt is active; keep Silent Aim non-intrusive
-	if root and (aimCamera or mobConfig.AutoHunt) then
-		local lookXZ = Vector3.new(aimPos.X - root.Position.X, 0, aimPos.Z - root.Position.Z)
-		if lookXZ.Magnitude > 0.25 then
-			root.CFrame = CFrame.lookAt(root.Position, root.Position + lookXZ)
-		end
-	end
-
-	pcall(function()
-		LocalPlayer:SetAttribute("AimCenter", true)
-	end)
+	syncServerAimToPosition(aimPos, aimCamera or mobConfig.AutoHunt)
 
 	if aimCamera then
 		local cam = workspace.CurrentCamera
@@ -15002,7 +15620,7 @@ local function applyAimToTarget(targetModel: Model, targetRoot: BasePart, aimCam
 				end
 				if camBlocked then
 					local toAimFlat = Vector3.new(aimPos.X - root.Position.X, 0, aimPos.Z - root.Position.Z)
-					local backDir = if toAimFlat.Magnitude > 0.3 then toAimFlat.Unit else root.CFrame.LookVector
+					local backDir = (toAimFlat.Magnitude > 0.3 and toAimFlat.Unit or root.CFrame.LookVector)
 					local desiredCam = root.Position - backDir * 4.5 + Vector3.new(0, 2.2, 0)
 					local rpBack = getLosBackParams(char, targetModel)
 					local wallBehind = workspace:Raycast(root.Position + Vector3.new(0, 1.8, 0), desiredCam - (root.Position + Vector3.new(0, 1.8, 0)), rpBack)
@@ -15072,14 +15690,21 @@ local function isPortalGunTool(tool: Tool?): boolean
 	return tool.Name == "PortalGun" or tool.Name == "GoldenPortalGun" or tool.Name == "PortalGunJr"
 end
 
-local function resetGunHeatAndLocks(tool: Tool?)
+local function clearWeaponHeat(char: Model?, held: Tool?)
 	pcall(function()
 		LocalPlayer:SetAttribute("LaserHeat", 0)
 		LocalPlayer:SetAttribute("LaserLocked", nil)
 		LocalPlayer:SetAttribute("Overheated", nil)
 		LocalPlayer:SetAttribute("GunHeat", 0)
+		if char then
+			char:SetAttribute("LaserHeat", 0)
+			char:SetAttribute("LaserLocked", nil)
+			char:SetAttribute("Overheated", nil)
+			char:SetAttribute("GunHeat", 0)
+		end
 	end)
-	if tool then
+	local tool = held or (char and char:FindFirstChildOfClass("Tool"))
+	if tool and tool:IsA("Tool") then
 		pcall(function()
 			for _, attrName in ipairs({ "Heat", "LaserHeat", "Overheat", "Overheated", "Cooldown", "Locked", "LaserLocked" }) do
 				if tool:GetAttribute(attrName) ~= nil then
@@ -15094,69 +15719,277 @@ local function resetGunHeatAndLocks(tool: Tool?)
 	end
 end
 
-local burstToolLastAt: { [Tool]: number } = setmetatable({}, { __mode = "k" }) :: any
+local function resetGunHeatAndLocks(tool: Tool?)
+	clearWeaponHeat(LocalPlayer.Character, tool)
+end
 
-local function fireWeaponBurst(held: Tool, char: Model, extraCountOnly: number?)
-	if isBurstingShot then
-		return
+local function equipBestWeapon(preferMode: string?): Tool?
+	local char, hum = getCharParts()
+	if not char or not hum or hum.Health <= 0 then
+		return nil
 	end
-	if mobConfig.NoOverheat then
-		resetGunHeatAndLocks(held)
+	local held = char:FindFirstChildOfClass("Tool")
+	if held and not isPortalGunTool(held) and (RANGED_TOOLS[held.Name] ~= nil or MELEE_TOOLS[held.Name] ~= nil) then
+		return held
 	end
-	local mult = extraCountOnly or math.clamp(math.round(mobConfig.ShotMultiplier or 1), 1, 100)
-	if mult <= 0 then
-		return
+	local preferMelee = (preferMode == "melee")
+	local bestWeapon = pickBestWeaponTool(preferMelee)
+	if not bestWeapon and preferMelee then
+		bestWeapon = pickBestWeaponTool(false)
 	end
-	isBurstingShot = true
-	burstToolLastAt[held] = os.clock()
-	if mult == 1 and not extraCountOnly then
-		pcall(function()
-			LocalPlayer:SetAttribute("AimCenter", true)
-			held:Activate()
-		end)
-		task.delay(0.05, function()
+	if bestWeapon then
+		if held ~= bestWeapon then
 			pcall(function()
-				if held and held.Parent == char then
-					held:Deactivate()
-				end
+				hum:EquipTool(bestWeapon)
 			end)
-			task.defer(function()
-				isBurstingShot = false
-			end)
-		end)
+		end
+		return bestWeapon
+	end
+	if held and not isPortalGunTool(held) then
+		return held
+	end
+	return nil
+end
+
+local function getTargetAimPosition(target: any): Vector3
+	if target and target.model and target.model.Parent then
+		local head = target.model:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			return head.Position
+		end
+		local aimPart = getMobAimPart(target.model, target.root)
+		if aimPart then
+			return aimPart.Position
+		end
+	end
+	if target and target.root and target.root.Parent then
+		return target.root.Position
+	end
+	return (target and target.pos) or Vector3.zero
+end
+
+local function getBestBossOrMobTarget(maxRange: number?, bossMaxRange: number?): any
+	local stdLimit = maxRange or State.BossAuraRange or 85
+	local bossLimit = bossMaxRange or math.max(stdLimit, 130)
+	local list = scanMobs(nil, bossLimit, false, false)
+	for _, entry in ipairs(list) do
+		if entry.isBoss then
+			if entry.dist <= bossLimit then
+				entry.pos = entry.root.Position
+				return entry
+			end
+		elseif entry.dist <= stdLimit then
+			entry.pos = entry.root.Position
+			return entry
+		end
+	end
+	return nil
+end
+
+syncServerAimToPosition = function(aimPos: Vector3, faceTarget: boolean?)
+	_G.PG_AimLock = aimPos
+	rawset(_G, "PG_AimLock", aimPos)
+
+	local char, hum, root = getCharParts()
+	if not char or not root then
 		return
 	end
+	local held = char:FindFirstChildOfClass("Tool")
+	clearWeaponHeat(char, held)
 
-	task.spawn(function()
-		local okRun, errRun = pcall(function()
-			for i = 1, mult do
-				if destroyed or not held or held.Parent ~= char then
-					break
-				end
-				if mobConfig.NoOverheat then
-					resetGunHeatAndLocks(held)
-				end
-				LocalPlayer:SetAttribute("AimCenter", true)
+	local shoulderPos = root.Position + Vector3.new(0, 1.4, 0)
+	local delta = aimPos - shoulderPos
+	if delta.Magnitude > 0.05 then
+		local unitDir = delta.Unit
+		local now = os.clock()
+		if now - lastServerArmAimAt >= 0.05 then
+			lastServerArmAimAt = now
+			if not ArmAimRemote or not ArmAimRemote.Parent then
+				ArmAimRemote = ReplicatedStorage:FindFirstChild("ArmAim")
+			end
+			if ArmAimRemote and ArmAimRemote:IsA("RemoteEvent") then
 				pcall(function()
-					held:Activate()
+					ArmAimRemote:FireServer(unitDir)
 				end)
+			end
+		end
+	end
+
+	if faceTarget and (not hum or not hum.SeatPart) and not State.Dodging and char:GetAttribute("Dodging") ~= true then
+		local lookAtPos = Vector3.new(aimPos.X, root.Position.Y, aimPos.Z)
+		if (lookAtPos - root.Position).Magnitude > 0.25 then
+			root.CFrame = CFrame.lookAt(root.Position, lookAtPos)
+		end
+	end
+end
+
+local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: any, aimPos: Vector3)
+	if not char or not root or not target or not target.model or not target.model.Parent then
+		return
+	end
+	local now = os.clock()
+	local srvNow = workspace:GetServerTimeNow()
+	local dist = target.dist or (aimPos - root.Position).Magnitude
+
+	-- Channel 2 — Mech CyberArm (ReplicatedStorage.CyberArm)
+	local mechLv = tonumber(char:GetAttribute("MechLevel")) or 0
+	if mechLv > 0 and dist <= 28 then
+		if not CyberArmRemote or not CyberArmRemote.Parent then
+			CyberArmRemote = ReplicatedStorage:FindFirstChild("CyberArm")
+		end
+		if CyberArmRemote and CyberArmRemote:IsA("RemoteEvent") then
+			if char:GetAttribute("ArmsOut") ~= true and (now - lastArmToggleAt >= 1.0) then
+				lastArmToggleAt = now
 				pcall(function()
-					held:Deactivate()
+					CyberArmRemote:FireServer("toggle", nil)
 				end)
-				if i % 16 == 0 then
-					task.wait()
+			end
+			pcall(function()
+				CyberArmRemote:FireServer("aim", aimPos)
+			end)
+			if (tonumber(LocalPlayer:GetAttribute("ArmReady_strike")) or 0) <= srvNow and (now - lastArmStrikeAt >= 0.20) then
+				lastArmStrikeAt = now
+				pcall(function()
+					CyberArmRemote:FireServer("strike", aimPos)
+				end)
+			end
+			if mechLv >= 3 and dist <= 16 and (tonumber(LocalPlayer:GetAttribute("ArmReady_slam")) or 0) <= srvNow and (now - lastArmSlamAt >= 0.30) then
+				lastArmSlamAt = now
+				pcall(function()
+					CyberArmRemote:FireServer("slam", aimPos)
+				end)
+			end
+		end
+	end
+
+	-- Channel 3 — Evil Eye Tech (ReplicatedStorage.EvilTech)
+	local eyeLv = tonumber(LocalPlayer:GetAttribute("EyeLevel")) or 0
+	if LocalPlayer:GetAttribute("EyePatchOn") == true and eyeLv >= 3 then
+		if not EvilTechRemote or not EvilTechRemote.Parent then
+			EvilTechRemote = ReplicatedStorage:FindFirstChild("EvilTech")
+		end
+		if EvilTechRemote and EvilTechRemote:IsA("RemoteEvent") then
+			if eyeLv >= 3 and dist <= 60 and (tonumber(LocalPlayer:GetAttribute("EvilReady_hack")) or 0) <= srvNow and (now - lastEvilHackAt >= 0.30) then
+				lastEvilHackAt = now
+				pcall(function()
+					EvilTechRemote:FireServer("hack", target.model)
+				end)
+			end
+			if eyeLv >= 5 and dist <= 80 and (tonumber(LocalPlayer:GetAttribute("EvilReady_blast")) or 0) <= srvNow and (now - lastEvilBlastAt >= 0.40) then
+				lastEvilBlastAt = now
+				local bDelta = aimPos - (root.Position + Vector3.new(0, 1.5, 0))
+				if bDelta.Magnitude > 0.05 then
+					local bDir = bDelta.Unit
+					pcall(function()
+						EvilTechRemote:FireServer("blastAim", bDir)
+					end)
+					task.delay(0.14, function()
+						if EvilTechRemote and EvilTechRemote:IsA("RemoteEvent") then
+							pcall(function()
+								EvilTechRemote:FireServer("blast", bDir)
+							end)
+						end
+					end)
 				end
 			end
-		end)
-		if not okRun then
-			warn("[Combat] Burst error:", errRun)
 		end
+	end
+
+	-- Channel 4 — Time Knife (ReplicatedStorage.TimeKnife)
+	if LocalPlayer:GetAttribute("TimeStopActive") == true and (now - lastTimeKnifeAt >= 0.08) then
+		lastTimeKnifeAt = now
+		if not TimeKnifeRemote or not TimeKnifeRemote.Parent then
+			TimeKnifeRemote = ReplicatedStorage:FindFirstChild("TimeKnife")
+		end
+		if TimeKnifeRemote and TimeKnifeRemote:IsA("RemoteEvent") then
+			pcall(function()
+				TimeKnifeRemote:FireServer(aimPos)
+			end)
+		end
+	end
+end
+
+local burstToolLastAt: { [Tool]: number } = setmetatable({}, { __mode = "k" }) :: any
+
+local function fireWeaponBurst(heldOverride: Tool?, _charOverride: Model?, _extraCountOnly: number?)
+	if _burstRunning or isBurstingShot or destroyed then
+		return
+	end
+	local char, hum, root = getCharParts()
+	if not char or not hum or not root or hum.Health <= 0 then
+		return
+	end
+	local held = heldOverride or char:FindFirstChildOfClass("Tool")
+	if held and isPortalGunTool(held) then
+		held = nil
+	end
+	clearWeaponHeat(char, held)
+
+	if (State.ShotMultiplier or 1) <= 1 and not State.BossAura then
+		if held and held.Parent == char then
+			burstToolLastAt[held] = os.clock()
+			pcall(function()
+				held:Activate()
+			end)
+		end
+		return
+	end
+
+	local target = getBestBossOrMobTarget(135, 135)
+	if target then
+		local targetAimPos = getTargetAimPosition(target)
+		syncServerAimToPosition(targetAimPos, State.BossAura)
+		fireAuxiliaryCombatChannels(char, root, target, targetAimPos)
+	end
+
+	if held and held.Parent == char then
 		burstToolLastAt[held] = os.clock()
-		-- Yield one heartbeat + defer so Roblox Deferred SignalBehavior drains queued Activated events before unlocking
-		RunService.Heartbeat:Wait()
-		task.defer(function()
-			isBurstingShot = false
+		pcall(function()
+			held:Activate()
 		end)
+	end
+
+	local extraPulses = math.clamp((tonumber(State.ShotMultiplier) or 1) - 1, 1, 12)
+	if extraPulses <= 0 then
+		return
+	end
+
+	_burstRunning = true
+	isBurstingShot = true
+	task.spawn(function()
+		for _ = 1, extraPulses do
+			task.wait(0.085)
+			if destroyed or ((State.ShotMultiplier or 1) <= 1 and not State.BossAura) then
+				break
+			end
+			local cNow, hNow, rNow = getCharParts()
+			if not cNow or not hNow or not rNow or hNow.Health <= 0 then
+				break
+			end
+			local toolNow = (held and held.Parent == cNow) and held or cNow:FindFirstChildOfClass("Tool")
+			if toolNow and isPortalGunTool(toolNow) then
+				toolNow = nil
+			end
+			clearWeaponHeat(cNow, toolNow)
+
+			local liveTarget = getBestBossOrMobTarget(135, 135)
+			local aimPosNow: Vector3? = nil
+			if liveTarget then
+				aimPosNow = getTargetAimPosition(liveTarget)
+				syncServerAimToPosition(aimPosNow, State.BossAura)
+			end
+			if toolNow and toolNow.Parent == cNow then
+				burstToolLastAt[toolNow] = os.clock()
+				pcall(function()
+					toolNow:Activate()
+				end)
+			end
+			if liveTarget and aimPosNow then
+				fireAuxiliaryCombatChannels(cNow, rNow, liveTarget, aimPosNow)
+			end
+		end
+		_burstRunning = false
+		isBurstingShot = false
 	end)
 end
 
@@ -15173,7 +16006,7 @@ end
 
 local function refreshWeaponHook()
 	disconnectBurstHooks()
-	local needHook = (not destroyed) and (mobConfig.NoOverheat or (mobConfig.ShotMultiplier or 1) > 1)
+	local needHook = (not destroyed) and (mobConfig.NoOverheat or State.AutoNoOverheat or State.BossAura or (State.ShotMultiplier or 1) > 1)
 	if not needHook then
 		return
 	end
@@ -15186,15 +16019,12 @@ local function refreshWeaponHook()
 		hookedTools[inst] = true
 		table.insert(burstToolConns, inst.Activated:Connect(function()
 			local nowClk = os.clock()
-			if destroyed or isBurstingShot or (nowClk - (burstToolLastAt[inst] or 0)) < 0.08 then
+			if destroyed or _burstRunning or isBurstingShot or (nowClk - (burstToolLastAt[inst] or 0)) < 0.08 then
 				return
 			end
-			if mobConfig.NoOverheat then
-				resetGunHeatAndLocks(inst)
-			end
-			local mult = math.clamp(math.round(mobConfig.ShotMultiplier or 1), 1, 100)
-			if mult > 1 and inst.Parent == LocalPlayer.Character then
-				fireWeaponBurst(inst, inst.Parent :: Model, mult - 1)
+			clearWeaponHeat(LocalPlayer.Character, inst)
+			if ((State.ShotMultiplier or 1) > 1 or State.BossAura) and inst.Parent == LocalPlayer.Character then
+				fireWeaponBurst(inst)
 			end
 		end))
 	end
@@ -15211,6 +16041,67 @@ local function refreshWeaponHook()
 
 	bindChar(LocalPlayer.Character)
 	burstCharConn = LocalPlayer.CharacterAdded:Connect(bindChar)
+end
+
+local function startBossAuraLoop(myToken: number)
+	task.spawn(function()
+		while State.BossAura and myToken == bossAuraToken and not destroyed do
+			local char, hum, root = getCharParts()
+			if not char or not hum or not root or hum.Health <= 0 then
+				_G.PG_AimLock = nil
+				rawset(_G, "PG_AimLock", nil)
+				State.LastAuraTargetName = "Scanning..."
+				task.wait(0.15)
+				continue
+			end
+
+			local auraRange = tonumber(State.BossAuraRange) or 85
+			local target = getBestBossOrMobTarget(auraRange, math.max(auraRange, 130))
+			if not target or not target.model or not target.model.Parent then
+				_G.PG_AimLock = nil
+				rawset(_G, "PG_AimLock", nil)
+				State.LastAuraTargetName = "Scanning..."
+				task.wait(0.15)
+				continue
+			end
+
+			State.LastAuraTargetName = string.format(
+				"%s (%dm • HP %d)",
+				tostring(target.name or target.displayName or "Target"),
+				math.floor(target.dist or 0),
+				math.floor(target.hp or 0)
+			)
+
+			local head = target.model:FindFirstChild("Head")
+			local aimPos = (head and head:IsA("BasePart")) and head.Position or (target.pos or target.root.Position)
+			syncServerAimToPosition(aimPos, true)
+
+			-- Channel 1 — Weapon Tool
+			local held = char:FindFirstChildOfClass("Tool")
+			local isTeleportingNow = (matMod and type(matMod.IsAutoCollecting) == "function" and matMod:IsAutoCollecting()) or false
+			if not held or (isPortalGunTool(held) and not isTeleportingNow) or (RANGED_TOOLS[held.Name] == nil and MELEE_TOOLS[held.Name] == nil) then
+				local preferMode = ((target.dist or 99) <= 10 and "melee" or "ranged")
+				held = equipBestWeapon(preferMode) or equipBestWeapon("ranged") or equipBestWeapon("melee")
+			end
+			if held and held.Parent == char and not isPortalGunTool(held) then
+				clearWeaponHeat(char, held)
+				pcall(function()
+					held:Activate()
+				end)
+			end
+
+			-- Channels 2, 3, 4 — CyberArm, EvilTech, TimeKnife
+			fireAuxiliaryCombatChannels(char, root, target, aimPos)
+
+			task.wait(0.09)
+		end
+
+		if not State.BossAura then
+			_G.PG_AimLock = nil
+			rawset(_G, "PG_AimLock", nil)
+			State.LastAuraTargetName = "None"
+		end
+	end)
 end
 
 local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, preferMeleeClose: boolean?)
@@ -15258,8 +16149,8 @@ local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, pref
 				end
 			end
 		end
-		local fireCooldown = if mobConfig.NoOverheat then 0.04 else 0.18
-		local inWeaponRange = if isRanged then (dist <= 95) else (dist <= 13.5)
+		local fireCooldown = (mobConfig.NoOverheat and 0.04 or 0.18)
+		local inWeaponRange = (isRanged and (dist <= 95) or (dist <= 13.5))
 		if inWeaponRange and now - lastSwingClock >= fireCooldown then
 			lastSwingClock = now
 			fireWeaponBurst(held, char, nil)
@@ -15334,14 +16225,16 @@ local function sweepNearbyDrops(forceNow: boolean?, dropOrigin: Vector3?)
 		if node:IsDescendantOf(workspace) then
 			local pr = node:FindFirstChildWhichIsA("ProximityPrompt", true)
 			if pr and pr.Enabled then
-				local pPos = if pr.Parent and pr.Parent:IsA("BasePart")
-					then pr.Parent.Position
-					elseif pr.Parent and pr.Parent:IsA("Attachment") then pr.Parent.WorldPosition
-					else nil
+				local pPos = nil
+				if pr.Parent and pr.Parent:IsA("BasePart") then
+					pPos = pr.Parent.Position
+				elseif pr.Parent and pr.Parent:IsA("Attachment") then
+					pPos = pr.Parent.WorldPosition
+				end
 				if pPos then
 					local dMe = (pPos - root.Position).Magnitude
 					local nearDeadMob = dropOrigin ~= nil and (pPos - dropOrigin).Magnitude <= 18
-					local maxCheck = if forceNow then 48 else 26
+					local maxCheck = (forceNow and 48 or 26)
 					if (dMe <= maxCheck) or nearDeadMob then
 						if dMe > math.max(8, pr.MaxActivationDistance - 2) and isSafePointInWorld(pPos, false) then
 							char:PivotTo(CFrame.new(pPos + Vector3.new(0, 2.8, 0)))
@@ -15447,7 +16340,7 @@ end
 local function markMobSkipped(targetModel: Model)
 	local count = (mobSkipCounts[targetModel] or 0) + 1
 	mobSkipCounts[targetModel] = count
-	local skipSecs = if count == 1 then 18 elseif count == 2 then 40 else 90
+	local skipSecs = (count == 1 and 18) or (count == 2 and 40) or 90
 	skippedMobs[targetModel] = os.clock() + skipSecs
 end
 
@@ -15490,7 +16383,7 @@ local function startAutoHuntLoop(myToken: number)
 			-- Prefer first nearby target (within +30m of nearest) that already has an open attack spot with LOS
 			local _, isRangedBest = pickBestWeaponTool(false)
 			local hasEvilBlast = LocalPlayer:GetAttribute("EyePatchOn") == true and (tonumber(LocalPlayer:GetAttribute("EyeLevel")) or 0) >= 5
-			local wantDistInit = if (isRangedBest or hasEvilBlast) then math.clamp(mobConfig.EngageDist, 6, 45) else 5.2
+			local wantDistInit = ((isRangedBest or hasEvilBlast) and math.clamp(mobConfig.EngageDist, 6, 45) or 5.2)
 			local chosenSpot: Vector3? = nil
 			local chosenClear = false
 			local singleApproachDir = Vector3.new(0, 0, 1)
@@ -15501,7 +16394,7 @@ local function startAutoHuntLoop(myToken: number)
 					break
 				end
 				local deltaC = Vector3.new(root.Position.X - cand.root.Position.X, 0, root.Position.Z - cand.root.Position.Z)
-				local prefC = if deltaC.Magnitude > 0.4 then deltaC.Unit else Vector3.new(0, 0, 1)
+				local prefC = (deltaC.Magnitude > 0.4 and deltaC.Unit or Vector3.new(0, 0, 1))
 				local spotC, clearC, dirC = findBestAttackSpot(char, root, cand.model, cand.root, prefC, wantDistInit, not (isRangedBest or hasEvilBlast))
 				if clearC and spotC then
 					chosen = cand
@@ -15565,11 +16458,14 @@ local function startAutoHuntLoop(myToken: number)
 
 				local _, isRangedNow = pickBestWeaponTool(false)
 				local hasBlastNow = LocalPlayer:GetAttribute("EyePatchOn") == true and (tonumber(LocalPlayer:GetAttribute("EyeLevel")) or 0) >= 5
-				local wantDist = if (isRangedNow or hasBlastNow) and not forceMeleeClose then math.clamp(mobConfig.EngageDist, 6, 45) else 5.0
+				local wantDist = (((isRangedNow or hasBlastNow) and not forceMeleeClose) and math.clamp(mobConfig.EngageDist, 6, 45) or 5.0)
 
 				-- Re-evaluate vantage spot if missing, mob moved >4 studs, LOS lost while standing, or 0 damage for >0.95s
-				local distToSpot = if activeSpot then (activeSpot - root.Position).Magnitude else 999
-				local currentLosOk = if distToSpot <= 4.5 then hasClearShotToTarget(root.Position, targetModel, targetRoot, char) else activeSpotClear
+				local distToSpot = (activeSpot and (activeSpot - root.Position).Magnitude or 999)
+				local currentLosOk = activeSpotClear
+				if distToSpot <= 4.5 then
+					currentLosOk = hasClearShotToTarget(root.Position, targetModel, targetRoot, char)
+				end
 				local stalledOnShot = (firingStartedClock ~= nil) and ((nowStep - math.max(firingStartedClock :: number, lastDamageClock)) >= 0.95)
 				local mobMoved = (mobPos - lastMobPosSnapshot).Magnitude >= 4.0
 
@@ -15579,7 +16475,7 @@ local function startAutoHuntLoop(myToken: number)
 					if stalledOnShot then
 						retargetAttempts += 1
 						-- Tighten distance gradually on retry so character steps past outer walls/pillars into the room
-						wantDist = if retargetAttempts == 1 then math.min(wantDist, 9.5) else 4.8
+						wantDist = (retargetAttempts == 1 and math.min(wantDist, 9.5) or 4.8)
 						if retargetAttempts >= 2 then
 							forceMeleeClose = true
 						end
@@ -15624,7 +16520,7 @@ local function startAutoHuntLoop(myToken: number)
 					-- Check if straight travel path is blocked by building wall/roof OR is far -> Teleport cleanly to vantage spot
 					local rpFwd = getLosRayParams(char)
 					local pathDelta = (activeSpot + Vector3.new(0, 1.0, 0)) - (root.Position + Vector3.new(0, 1.0, 0))
-					local pathHit = if pathDelta.Magnitude > 1.0 then workspace:Raycast(root.Position + Vector3.new(0, 1.0, 0), pathDelta, rpFwd) else nil
+					local pathHit = (pathDelta.Magnitude > 1.0 and workspace:Raycast(root.Position + Vector3.new(0, 1.0, 0), pathDelta, rpFwd) or nil)
 					local pathBlocked = pathHit ~= nil and pathHit.Instance ~= nil and pathHit.Instance:IsA("BasePart") and isPartShotBlocker(pathHit.Instance :: BasePart, targetModel)
 
 					if pathBlocked or spotDist > 34 then
@@ -15650,7 +16546,7 @@ local function startAutoHuntLoop(myToken: number)
 						root.AssemblyLinearVelocity = Vector3.zero
 						root.AssemblyAngularVelocity = Vector3.zero
 						local lookPt = Vector3.new(mobPos.X, activeSpot.Y, mobPos.Z)
-						local destCF = if (lookPt - activeSpot).Magnitude > 0.3 then CFrame.lookAt(activeSpot, lookPt) else CFrame.new(activeSpot)
+						local destCF = ((lookPt - activeSpot).Magnitude > 0.3 and CFrame.lookAt(activeSpot, lookPt) or CFrame.new(activeSpot))
 						char:PivotTo(destCF)
 						root.AssemblyLinearVelocity = Vector3.zero
 						root.AssemblyAngularVelocity = Vector3.zero
@@ -15666,7 +16562,7 @@ local function startAutoHuntLoop(myToken: number)
 							root.AssemblyLinearVelocity = Vector3.zero
 							root.AssemblyAngularVelocity = Vector3.zero
 							local lookPt = Vector3.new(mobPos.X, nextPos.Y, mobPos.Z)
-							root.CFrame = if (lookPt - nextPos).Magnitude > 0.3 then CFrame.lookAt(nextPos, lookPt) else CFrame.new(nextPos)
+							root.CFrame = ((lookPt - nextPos).Magnitude > 0.3 and CFrame.lookAt(nextPos, lookPt) or CFrame.new(nextPos))
 						else
 							markMobSkipped(targetModel)
 							break
@@ -15678,7 +16574,7 @@ local function startAutoHuntLoop(myToken: number)
 					if math.abs(root.Position.Y - activeSpot.Y) > 1.5 and isSpotFreeOfSolidWall(Vector3.new(root.Position.X, activeSpot.Y, root.Position.Z), char, targetModel) then
 						local adjPos = Vector3.new(root.Position.X, activeSpot.Y, root.Position.Z)
 						local lookPt = Vector3.new(mobPos.X, adjPos.Y, mobPos.Z)
-						root.CFrame = if (lookPt - adjPos).Magnitude > 0.3 then CFrame.lookAt(adjPos, lookPt) else CFrame.new(adjPos)
+						root.CFrame = ((lookPt - adjPos).Magnitude > 0.3 and CFrame.lookAt(adjPos, lookPt) or CFrame.new(adjPos))
 					end
 				end
 
@@ -15706,8 +16602,8 @@ local function startAutoHuntLoop(myToken: number)
 
 				performAimAndShoot(targetModel, targetRoot, forceMeleeClose)
 				local liveDist = (targetRoot.Position - root.Position).Magnitude
-				lastMobMsg = ("%s %s (HP %.0f | %.0fm)"):format(if activeSpotClear then "Shooting" else "Closing", chosen.displayName, math.max(0, targetHum.Health), liveDist)
-				task.wait(if lowEndMode then 0.09 else 0.06)
+				lastMobMsg = ("%s %s (HP %.0f | %.0fm)"):format((activeSpotClear and "Shooting" or "Closing"), chosen.displayName, math.max(0, targetHum.Health), liveDist)
+				task.wait((lowEndMode and 0.09 or 0.06))
 			end
 
 			currentAimModel = nil
@@ -15718,7 +16614,7 @@ local function startAutoHuntLoop(myToken: number)
 				killedCount += 1
 				lastMobMsg = ("Defeated %s (#%d)"):format(chosen.displayName, killedCount)
 				task.wait(0.08)
-				sweepNearbyDrops(true, if targetRoot and targetRoot.Parent then targetRoot.Position else nil)
+				sweepNearbyDrops(true, (targetRoot and targetRoot.Parent) and targetRoot.Position or nil)
 				task.wait(0.12)
 			end
 		end
@@ -15777,9 +16673,9 @@ function Combat:GetActiveMissionInfo(): {
 	local bonus = decodeAttrTable("Bonus")
 	local bag = decodeAttrTable("Bag")
 	local totalQi = tonumber(LocalPlayer:GetAttribute("TotalQI")) or 0
-	local geniusLv = if gd.GeniusLevel then gd.GeniusLevel(totalQi) else (tonumber(LocalPlayer:GetAttribute("Genius")) or 1)
+	local geniusLv = (gd.GeniusLevel and gd.GeniusLevel(totalQi)) or (tonumber(LocalPlayer:GetAttribute("Genius")) or 1)
 
-	local storyQ = if type(gd.Quests) == "table" then gd.Quests[quest.i or 1] else nil
+	local storyQ = (type(gd.Quests) == "table" and gd.Quests[quest.i or 1] or nil)
 	local storyBlockedLv: number? = nil
 	if storyQ and type(storyQ.goal) == "table" then
 		if storyQ.goal.type == "research" and gd.ResearchById and gd.ResearchById[storyQ.goal.id] then
@@ -15818,10 +16714,10 @@ function Combat:GetActiveMissionInfo(): {
 
 	local g = activeDef.goal
 	local need = tonumber(g.n) or 1
-	local item = if g.item then tostring(g.item) else nil
-	local enemy = if g.enemy then tostring(g.enemy) else nil
-	local dim = if g.dim then tostring(g.dim) else nil
-	local gId = if g.id then tostring(g.id) else nil
+	local item = (g.item and tostring(g.item) or nil)
+	local enemy = (g.enemy and tostring(g.enemy) or nil)
+	local dim = (g.dim and tostring(g.dim) or nil)
+	local gId = (g.id and tostring(g.id) or nil)
 
 	local reqDim = dim
 	if not reqDim and enemy then
@@ -15830,8 +16726,8 @@ function Combat:GetActiveMissionInfo(): {
 		reqDim = ITEM_REQUIRED_DIM[item]
 	end
 
-	local suitMeta = if item then WILD_SUITS[item] else nil
-	local reqSuit = if suitMeta then suitMeta.suit else nil
+	local suitMeta = (item and WILD_SUITS[item] or nil)
+	local reqSuit = (suitMeta and suitMeta.suit or nil)
 	local suitOk = true
 	if reqSuit then
 		suitOk = (tonumber(bag[reqSuit]) or 0) > 0
@@ -15906,7 +16802,7 @@ local function stepAutoMissionOnce(): (boolean, string)
 	if inOrbit and info.goalType ~= "planet" and info.goalType ~= "harvestplanet" and info.goalType ~= "orbit" then
 		releaseMissionSubModes()
 		if missionConfig.AutoTravelWorld and matMod then
-			local destWorld = if info.requiredDim and info.requiredDim ~= "" then info.requiredDim else homeDim
+			local destWorld = (info.requiredDim and info.requiredDim ~= "") and info.requiredDim or homeDim
 			if type(matMod.TravelToWorldId) == "function" then
 				local okT, msgT = matMod:TravelToWorldId(destWorld)
 				if okT then
@@ -16183,6 +17079,10 @@ function Combat:SetAutoEscapeHome(enabled: boolean, thresholdPct: number?)
 	refreshRuntimeLoop()
 end
 
+function Combat:SetAutoEscapeDimension(enabled: boolean, thresholdPct: number?)
+	self:SetAutoEscapeHome(enabled, thresholdPct)
+end
+
 function Combat:SetEscapeAtPct(pct: number)
 	guardConfig.EscapeAtPct = math.clamp(math.round(pct), 10, 80)
 end
@@ -16195,7 +17095,7 @@ local function triggerAntiAfkPulse()
 	pcall(function()
 		local vu = game:GetService("VirtualUser")
 		local cam = workspace.CurrentCamera
-		local cf = if cam then cam.CFrame else CFrame.new()
+		local cf = (cam and cam.CFrame or CFrame.new())
 		vu:CaptureController()
 		vu:ClickButton2(Vector2.new(0, 0), cf)
 		vu:Button2Down(Vector2.new(0, 0), cf)
@@ -16284,6 +17184,10 @@ end
 
 function Combat:IsAntiAfkEnabled(): boolean
 	return guardConfig.AntiAfk == true
+end
+
+function Combat:SetAntiAFK(enabled: boolean)
+	self:SetAntiAfk(enabled)
 end
 
 function Combat:EnableAllGameProtections(): (boolean, string)
@@ -16377,7 +17281,7 @@ function Combat:SetHuntFilters(enemyIds: { string })
 end
 
 function Combat:SetHuntFilter(enemyId: string)
-	self:SetHuntFilters({ if enemyId and enemyId ~= "" then enemyId else "ALL" })
+	self:SetHuntFilters({ (enemyId and enemyId ~= "") and enemyId or "ALL" })
 end
 
 function Combat:GetHuntFilters(): { string }
@@ -16390,17 +17294,64 @@ end
 
 function Combat:SetNoOverheat(enabled: boolean)
 	mobConfig.NoOverheat = enabled == true
-	if mobConfig.NoOverheat then
+	State.AutoNoOverheat = mobConfig.NoOverheat or State.BossAura
+	if mobConfig.NoOverheat or State.AutoNoOverheat then
 		local chNow = LocalPlayer.Character
-		resetGunHeatAndLocks(chNow and chNow:FindFirstChildOfClass("Tool") or nil)
+		clearWeaponHeat(chNow, chNow and chNow:FindFirstChildOfClass("Tool") or nil)
 	end
 	refreshWeaponHook()
 	refreshRuntimeLoop()
 end
 
 function Combat:SetShotMultiplier(mult: number)
-	mobConfig.ShotMultiplier = math.clamp(math.round(tonumber(mult) or 1), 1, 100)
+	State.ShotMultiplier = math.clamp(math.round(tonumber(mult) or 1), 1, 100)
 	refreshWeaponHook()
+end
+
+function Combat:SetDamageMultiplier(mult: number)
+	self:SetShotMultiplier(mult)
+end
+
+function Combat:SetBossAura(enabled: boolean, rangeStuds: number?)
+	if rangeStuds ~= nil then
+		State.BossAuraRange = math.clamp(math.round(tonumber(rangeStuds) or 85), 15, 250)
+	end
+	State.BossAura = enabled == true
+	bossAuraToken += 1
+	if State.BossAura then
+		State.AutoNoOverheat = true
+		mobConfig.NoOverheat = true
+		State.LastAuraTargetName = "Scanning..."
+		local chNow = LocalPlayer.Character
+		clearWeaponHeat(chNow, chNow and chNow:FindFirstChildOfClass("Tool") or nil)
+		startBossAuraLoop(bossAuraToken)
+	else
+		State.AutoNoOverheat = false
+		mobConfig.NoOverheat = false
+		State.LastAuraTargetName = "None"
+		_G.PG_AimLock = nil
+		rawset(_G, "PG_AimLock", nil)
+	end
+	refreshWeaponHook()
+	refreshRuntimeLoop()
+end
+
+function Combat:SetDamageBoost(enabled: boolean, mult: number?)
+	if mult ~= nil then
+		self:SetShotMultiplier(mult)
+	end
+	self:SetBossAura(enabled, State.BossAuraRange)
+end
+
+function Combat:GetBossAuraStatusText(): string
+	if State.BossAura then
+		return string.format("Aura: ON (%dx) • Target: %s", State.ShotMultiplier, tostring(State.LastAuraTargetName or "Scanning..."))
+	end
+	return "Aura: OFF • Enable to auto-lock & rapid-damage Bosses & Mobs"
+end
+
+function Combat:GetDamageBoostStatusText(): string
+	return self:GetBossAuraStatusText()
 end
 
 function Combat:SetAutoHunt(enabled: boolean, maxDist: number?)
@@ -16425,7 +17376,7 @@ function Combat:GetEnemyFilterOptions(): ({ string }, { [string]: string })
 	if gd and type(gd.Enemies) == "table" then
 		local temp = {}
 		for id, meta in pairs(gd.Enemies) do
-			local dName = if type(meta) == "table" and meta.name then tostring(meta.name) else tostring(id)
+			local dName = (type(meta) == "table" and meta.name) and tostring(meta.name) or tostring(id)
 			local label = ("%s [%s]"):format(dName, tostring(id))
 			table.insert(temp, { label = label, id = tostring(id) })
 		end
@@ -16451,7 +17402,7 @@ function Combat:SetAutoMission(enabled: boolean)
 		while missionConfig.AutoEnabled and myToken == missionToken and not destroyed do
 			local ok, msg = stepAutoMissionOnce()
 			lastMissionMsg = msg
-			task.wait(if ok then 1.5 else 2.2)
+			task.wait((ok and 1.5 or 2.2))
 		end
 	end)
 end
@@ -16487,6 +17438,7 @@ function Combat:GetToggleStates(): { [string]: boolean }
 		AutoAim = mobConfig.AutoAim,
 		LockCameraOnAim = mobConfig.LockCameraOnAim,
 		NoOverheat = mobConfig.NoOverheat,
+		BossAura = State.BossAura,
 		AutoHunt = mobConfig.AutoHunt,
 		MobEsp = mobConfig.MobEsp,
 		AutoMission = missionConfig.AutoEnabled,
@@ -16495,28 +17447,28 @@ end
 
 function Combat:GetCombatStatusText(): string
 	local char, hum = getCharParts()
-	local hpStr = if hum then ("%d/%d (%.0f%%)"):format(math.floor(hum.Health), math.floor(hum.MaxHealth), (hum.Health / math.max(1, hum.MaxHealth)) * 100) else "N/A"
+	local hpStr = hum and ("%d/%d (%.0f%%)"):format(math.floor(hum.Health), math.floor(hum.MaxHealth), (hum.Health / math.max(1, hum.MaxHealth)) * 100) or "N/A"
 	local now = os.clock()
 	if now - cachedStatusMobsClock >= 0.65 then
 		cachedStatusMobsClock = now
 		cachedStatusMobs = (scanMobs(mobConfig.HuntFilters, mobConfig.MaxHuntDist, false))
 	end
 	local mobs = cachedStatusMobs
-	local nearestStr = if mobs[1] then ("%s (%.0fm)"):format(mobs[1].displayName, mobs[1].dist) else "None"
-	local aimModeLabel = if mobConfig.LockCameraOnAim then "CameraLock" else "Silent"
+	local nearestStr = mobs[1] and ("%s (%.0fm)"):format(mobs[1].displayName, mobs[1].dist) or "None"
+	local aimModeLabel = mobConfig.LockCameraOnAim and "CameraLock" or "Silent"
 	return ("HP: %s | Mobs: %d | Nearest: %s | Filter: %s\nGuardian: Void=%s Heal=%s Home=%s AFK=%s\nAim (%s): %s | Fire: %dx (%s) | Farm: %s"):format(
 		hpStr,
 		#mobs,
 		nearestStr,
 		getHuntFilterLabel(),
-		if guardConfig.AntiVoid then "ON" else "OFF",
-		if guardConfig.AutoHeal then "ON" else "OFF",
-		if guardConfig.AutoEscapeHome then "ON" else "OFF",
-		if guardConfig.AntiAfk then ("ON (%d)"):format(antiAfkCount) else "OFF",
+		guardConfig.AntiVoid and "ON" or "OFF",
+		guardConfig.AutoHeal and "ON" or "OFF",
+		guardConfig.AutoEscapeHome and "ON" or "OFF",
+		guardConfig.AntiAfk and ("ON (%d)"):format(antiAfkCount) or "OFF",
 		aimModeLabel,
-		if (mobConfig.AutoAim or mobConfig.AutoHunt) then "ACTIVE" else "OFF",
+		(mobConfig.AutoAim or mobConfig.AutoHunt) and "ACTIVE" or "OFF",
 		mobConfig.ShotMultiplier,
-		if mobConfig.NoOverheat then "NoHeat" else "Std",
+		mobConfig.NoOverheat and "NoHeat" or "Std",
 		lastMobMsg
 	)
 end
@@ -16544,21 +17496,22 @@ function Combat:GetMissionStatusText(): string
 	)
 end
 
-function Combat:Destroy()
-	destroyed = true
-	self:SetAntiAfk(false)
+function Combat:StopAll()
+	self:SetBossAura(false)
+	State.ShotMultiplier = 1
 	guardConfig.AntiVoid = false
 	guardConfig.AutoHeal = false
 	guardConfig.AutoEscapeHome = false
 	mobConfig.AutoAim = false
 	mobConfig.LockCameraOnAim = false
 	mobConfig.NoOverheat = false
-	mobConfig.ShotMultiplier = 1
+	State.AutoNoOverheat = false
 	mobConfig.AutoHunt = false
 	mobConfig.MobEsp = false
 	missionConfig.AutoEnabled = false
 	huntToken += 1
 	missionToken += 1
+	bossAuraToken += 1
 	disconnectBurstHooks()
 	table.clear(skippedMobs)
 	table.clear(mobSkipCounts)
@@ -16568,11 +17521,19 @@ function Combat:Destroy()
 	refreshRuntimeLoop()
 end
 
+function Combat:Destroy()
+	destroyed = true
+	self:SetAntiAfk(false)
+	self:StopAll()
+end
+
 return Combat
 
 end)()
 
 -- === MAIN CONTROLLER ===
+
+local HttpService = game:GetService("HttpService")
 
 Automation:SetDependencies(Material)
 Combat:SetDependencies(Material, Automation)
@@ -16587,6 +17548,9 @@ Material:SetAutoCrossPlanet(false)
 Combat:SetAntiAfk(true)
 Combat:SetShotMultiplier(1)
 Combat:SetNoOverheat(false)
+if Combat.SetBossAura then
+	Combat:SetBossAura(false, 85)
+end
 
 local COLOR_OK = Color3.fromRGB(52, 211, 153)
 local COLOR_WARN = Color3.fromRGB(251, 191, 36)
@@ -16625,8 +17589,106 @@ end, function(x: number, y: number): boolean
 	return Window:IsPointInMenu(x, y)
 end)
 
+--====================================================
+-- WORKSPACE STATE MANAGER (ZeroSnowHub Folder & Auto-Reset on Delete)
+--====================================================
+local function resolveExecFsFn(name: string): any
+	local okGenv, genv = pcall(function()
+		return getgenv and getgenv()
+	end)
+	if okGenv and type(genv) == "table" and type(genv[name]) == "function" then
+		return genv[name]
+	end
+	local raw = rawget(_G, name)
+	if type(raw) == "function" then
+		return raw
+	end
+	local okFenv, fenv = pcall(function()
+		return getfenv and getfenv(0)
+	end)
+	if okFenv and type(fenv) == "table" and type(fenv[name]) == "function" then
+		return fenv[name]
+	end
+	return nil
+end
+
+local execMakeFolder = resolveExecFsFn("makefolder")
+local execIsFolder = resolveExecFsFn("isfolder")
+local execIsFile = resolveExecFsFn("isfile")
+local execWriteFile = resolveExecFsFn("writefile")
+local execDelFile = resolveExecFsFn("delfile")
+local execDelFolder = resolveExecFsFn("delfolder")
+
+local hasExecFs = (type(execMakeFolder) == "function" and type(execIsFolder) == "function" and type(execWriteFile) == "function")
+
+local function makefolder(path: string)
+	if type(execMakeFolder) == "function" then
+		pcall(execMakeFolder, path)
+	end
+end
+
+local function isfolder(path: string): boolean
+	if type(execIsFolder) == "function" then
+		local ok, res = pcall(execIsFolder, path)
+		return ok and res == true
+	end
+	return false
+end
+
+local function isfile(path: string): boolean
+	if type(execIsFile) == "function" then
+		local ok, res = pcall(execIsFile, path)
+		return ok and res == true
+	end
+	return false
+end
+
+local function writefile(path: string, content: string)
+	if type(execWriteFile) == "function" then
+		pcall(execWriteFile, path, content)
+	end
+end
+
+local function delfile(path: string)
+	if type(execDelFile) == "function" then
+		pcall(execDelFile, path)
+	end
+end
+
+local currentDamageMultiplier = 8
+local dmgBoostEnabled = false
+local _isResetting = false
+local workspaceFolderInitialized = false
+local inGameWorkspaceInitialized = false
+
+local featureStates = {
+	AutoLoot = false,
+	SelectedMaterial = "ALL",
+	BossAndMobAura = false,
+	DamageMultiplier = 8,
+	AutoHeal = false,
+	AutoForceHome = false,
+	AutoMission = false,
+	AutoResearch = false,
+	AutoBuyFinishResearch = false,
+	AntiAFK = true,
+}
+
+local TOGGLE_FEATURE_ORDER = {
+	"AutoLoot",
+	"BossAndMobAura",
+	"AutoHeal",
+	"AutoForceHome",
+	"AutoMission",
+	"AutoResearch",
+	"AutoBuyFinishResearch",
+	"AntiAFK",
+}
+
+local uiControls: { [string]: any } = {}
+
 local materialStatus: any
-local dmgBoostStatus: any
+local auraTargetStatus: any
 local missionStatus: any
 local researchStatus: any
 
@@ -16642,15 +17704,162 @@ local tglAutoResearch: any
 local tglAutoBuyFinish: any
 local tglAntiAfk: any
 
-local dmgBoostEnabled = false
-local dmgBoostMult = 5
-
-local function getDmgBoostStatusText(): string
-	if dmgBoostEnabled then
-		return ("ACTIVE • %dx Multiplier (No Overheat)"):format(dmgBoostMult)
+local function getAuraStatusText(): string
+	if Combat.GetBossAuraStatusText then
+		return Combat:GetBossAuraStatusText()
 	end
-	return ("OFF • Multiplier: %dx"):format(dmgBoostMult)
+	if featureStates.BossAndMobAura then
+		return string.format("Aura: ON (%dx) • Target: Scanning...", currentDamageMultiplier)
+	end
+	return "Aura: OFF • Enable to auto-lock & rapid-damage Bosses & Mobs"
 end
+
+local function syncInGameWorkspaceMirror(activeCount: number)
+	pcall(function()
+		local mirror = workspace:FindFirstChild("ZeroSnowHub_Workspace")
+		if not mirror then
+			mirror = Instance.new("Folder")
+			mirror.Name = "ZeroSnowHub_Workspace"
+			mirror.Parent = workspace
+		end
+		mirror:SetAttribute("Hub", "ZeroSnowHub")
+		mirror:SetAttribute("ActiveCount", activeCount)
+		mirror:SetAttribute("SelectedMaterial", tostring(featureStates.SelectedMaterial or "ALL"))
+		mirror:SetAttribute("DamageMultiplier", tonumber(featureStates.DamageMultiplier) or 8)
+		mirror:SetAttribute("ResetHint", "Delete ZeroSnowHub_Workspace or executor ZeroSnowHub folder to reset all features to default.")
+
+		local enabledSub = mirror:FindFirstChild("EnabledFeatures")
+		if not enabledSub then
+			enabledSub = Instance.new("Folder")
+			enabledSub.Name = "EnabledFeatures"
+			enabledSub.Parent = mirror
+		end
+
+		for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
+			local isOn = featureStates[featName] == true
+			mirror:SetAttribute(featName, isOn)
+			local tagName = featName .. ".ON"
+			local existing = enabledSub:FindFirstChild(tagName)
+			if isOn then
+				if not existing then
+					local sv = Instance.new("StringValue")
+					sv.Name = tagName
+					sv.Value = "ENABLED"
+					sv.Parent = enabledSub
+				end
+			elseif existing then
+				existing:Destroy()
+			end
+		end
+		inGameWorkspaceInitialized = true
+	end)
+end
+
+local function syncWorkspaceFolderState()
+	local activeCount = 0
+	for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
+		if featureStates[featName] == true then
+			activeCount += 1
+		end
+	end
+
+	syncInGameWorkspaceMirror(activeCount)
+
+	if not hasExecFs then
+		return
+	end
+
+	if not isfolder("ZeroSnowHub") then
+		makefolder("ZeroSnowHub")
+	end
+	if not isfolder("ZeroSnowHub/assets") then
+		makefolder("ZeroSnowHub/assets")
+	end
+	if not isfolder("ZeroSnowHub/EnabledFeatures") then
+		makefolder("ZeroSnowHub/EnabledFeatures")
+	end
+
+	for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
+		local flagFile = "ZeroSnowHub/EnabledFeatures/" .. featName .. ".ON.txt"
+		if featureStates[featName] == true then
+			writefile(
+				flagFile,
+				string.format(
+					"Feature: %s\nStatus: ON\nSelectedMaterial: %s\nDamageMultiplier: %dx\nNote: Delete the ZeroSnowHub folder to reset all features to default.\n",
+					featName,
+					tostring(featureStates.SelectedMaterial or "ALL"),
+					tonumber(featureStates.DamageMultiplier) or 8
+				)
+			)
+		else
+			if isfile(flagFile) then
+				delfile(flagFile)
+			end
+		end
+	end
+
+	local payload = {
+		Hub = "ZeroSnowHub",
+		FolderResetHint = "Delete the ZeroSnowHub folder at any time to reset all features to default.",
+		ActiveCount = activeCount,
+		Features = {
+			AutoLoot = featureStates.AutoLoot == true,
+			SelectedMaterial = tostring(featureStates.SelectedMaterial or "ALL"),
+			BossAndMobAura = featureStates.BossAndMobAura == true,
+			DamageMultiplier = tonumber(featureStates.DamageMultiplier) or 8,
+			AutoHeal = featureStates.AutoHeal == true,
+			AutoForceHome = featureStates.AutoForceHome == true,
+			AutoMission = featureStates.AutoMission == true,
+			AutoResearch = featureStates.AutoResearch == true,
+			AutoBuyFinishResearch = featureStates.AutoBuyFinishResearch == true,
+			AntiAFK = featureStates.AntiAFK == true,
+		},
+	}
+
+	local okJson, encoded = pcall(function()
+		return HttpService:JSONEncode(payload)
+	end)
+	if okJson and type(encoded) == "string" then
+		writefile("ZeroSnowHub/ActiveFeatures.json", encoded)
+	end
+
+	local readmeLines = {
+		"============================================================",
+		"               ZEROSNOWHUB - WORKSPACE STATUS               ",
+		"============================================================",
+		"Delete the ZeroSnowHub folder in your executor workspace to",
+		"immediately reset all ZeroSnowHub features to their initial",
+		"default state.",
+		"------------------------------------------------------------",
+		string.format("Active Features Count : %d", activeCount),
+		string.format("Selected Material     : %s", tostring(featureStates.SelectedMaterial or "ALL")),
+		string.format("Damage Multiplier     : %dx", tonumber(featureStates.DamageMultiplier) or 8),
+		"------------------------------------------------------------",
+		string.format("[%-3s] AutoLoot", featureStates.AutoLoot and "ON" or "OFF"),
+		string.format("[%-3s] BossAndMobAura (%dx)", featureStates.BossAndMobAura and "ON" or "OFF", tonumber(featureStates.DamageMultiplier) or 8),
+		string.format("[%-3s] AutoHeal", featureStates.AutoHeal and "ON" or "OFF"),
+		string.format("[%-3s] AutoForceHome", featureStates.AutoForceHome and "ON" or "OFF"),
+		string.format("[%-3s] AutoMission", featureStates.AutoMission and "ON" or "OFF"),
+		string.format("[%-3s] AutoResearch", featureStates.AutoResearch and "ON" or "OFF"),
+		string.format("[%-3s] AutoBuyFinishResearch", featureStates.AutoBuyFinishResearch and "ON" or "OFF"),
+		string.format("[%-3s] AntiAFK", featureStates.AntiAFK and "ON" or "OFF"),
+		"============================================================",
+	}
+	writefile("ZeroSnowHub/README_STATUS.txt", table.concat(readmeLines, "\n") .. "\n")
+end
+
+local function initWorkspaceFolder()
+	if hasExecFs then
+		makefolder("ZeroSnowHub")
+		makefolder("ZeroSnowHub/assets")
+		makefolder("ZeroSnowHub/EnabledFeatures")
+		Rayfield:EnsureIconAsset(true)
+		workspaceFolderInitialized = true
+	end
+	syncWorkspaceFolderState()
+end
+
+initWorkspaceFolder()
 
 --====================================================
 -- TAB 1: FARM
@@ -16677,11 +17886,14 @@ do
 	drpSelectMaterials = Tab:CreateDropdown({
 		Name = "Select Materials",
 		Options = matOptions,
-		CurrentOptions = if matOptions[1] then { matOptions[1] } else nil,
+		CurrentOptions = matOptions[1] and { matOptions[1] } or nil,
 		MultiSelect = true,
 		AllowEmpty = false,
 		SearchPlaceholder = "Search materials...",
 		Callback = function(selectedLabels: { string })
+			if _isResetting then
+				return
+			end
 			local ids: { string } = {}
 			if type(selectedLabels) == "table" then
 				for _, lbl in ipairs(selectedLabels) do
@@ -16692,67 +17904,93 @@ do
 				ids = { "ALL" }
 			end
 			Material:SetSelectedItems(ids)
+			featureStates.SelectedMaterial = table.concat(ids, ",")
+			syncWorkspaceFolderState()
 			materialStatus:Set({ Content = Material:GetStatusText() })
 		end,
 	})
+	uiControls.MaterialDropdown = drpSelectMaterials
 
 	tglMatAutoCollect = Tab:CreateToggle({
 		Name = "Auto Loot",
 		CurrentValue = false,
 		Callback = function(enabled: boolean)
+			if _isResetting then
+				return
+			end
+			featureStates.AutoLoot = (enabled == true)
 			Material:SetMoveMode("Teleport")
 			Material:SetAutoCrossPlanet(false)
 			Material:SetAutoCollect(enabled)
+			syncWorkspaceFolderState()
 			materialStatus:Set({ Content = Material:GetStatusText() })
-			notify("Auto Loot", if enabled then "Enabled" else "Disabled", if enabled then COLOR_OK else COLOR_ERR, 2)
+			notify("Auto Loot", enabled and "Enabled" or "Disabled", enabled and COLOR_OK or COLOR_ERR, 2)
 		end,
 	})
+	uiControls.AutoLootToggle = tglMatAutoCollect
 
 	Tab:CreateSection("Boss & Mob Boost")
 
-	dmgBoostStatus = Tab:CreateParagraph({
-		Title = "Boost Status",
-		Content = getDmgBoostStatusText(),
+	auraTargetStatus = Tab:CreateParagraph({
+		Title = "Aura Target",
+		Content = getAuraStatusText(),
 		FixedHeight = 46,
 		AccentColor = COLOR_ERR,
 	})
 
 	tglDamageBoost = Tab:CreateToggle({
-		Name = "Damage Boost (Boss & Mobs)",
+		Name = "Boss & Mob Aura + Damage Boost",
 		CurrentValue = false,
-		Callback = function(enabled: boolean)
-			dmgBoostEnabled = enabled == true
-			if dmgBoostEnabled then
+		Callback = function(state: boolean)
+			if _isResetting then
+				return
+			end
+			local isOn = (state == true)
+			dmgBoostEnabled = isOn
+			featureStates.BossAndMobAura = isOn
+			if isOn then
 				Combat:SetNoOverheat(true)
-				Combat:SetShotMultiplier(dmgBoostMult)
+				Combat:SetShotMultiplier(currentDamageMultiplier)
+				if Combat.SetBossAura then
+					Combat:SetBossAura(true, 85)
+				end
+				syncWorkspaceFolderState()
+				auraTargetStatus:Set({ Content = getAuraStatusText() })
+				notify("Boss & Mob Boost", string.format("Boss & Mob Aura ON (%dx)", currentDamageMultiplier), COLOR_OK, 2)
 			else
+				if Combat.SetBossAura then
+					Combat:SetBossAura(false)
+				end
 				Combat:SetShotMultiplier(1)
 				Combat:SetNoOverheat(false)
+				syncWorkspaceFolderState()
+				auraTargetStatus:Set({ Content = getAuraStatusText() })
+				notify("Boss & Mob Boost", "Boss & Mob Aura OFF", COLOR_ERR, 2)
 			end
-			dmgBoostStatus:Set({ Content = getDmgBoostStatusText() })
-			notify(
-				"Boss & Mob Boost",
-				if dmgBoostEnabled then ("Enabled (%dx)"):format(dmgBoostMult) else "Disabled",
-				if dmgBoostEnabled then COLOR_OK else COLOR_ERR,
-				2
-			)
 		end,
 	})
+	uiControls.BossAuraToggle = tglDamageBoost
 
 	sldDamageMultiplier = Tab:CreateSlider({
 		Name = "Damage Multiplier",
 		Range = { 2, 25 },
 		Increment = 1,
 		Suffix = "x",
-		CurrentValue = dmgBoostMult,
+		CurrentValue = currentDamageMultiplier,
 		Callback = function(value: number)
-			dmgBoostMult = math.clamp(math.round(value), 2, 25)
-			if dmgBoostEnabled then
-				Combat:SetShotMultiplier(dmgBoostMult)
+			if _isResetting then
+				return
 			end
-			dmgBoostStatus:Set({ Content = getDmgBoostStatusText() })
+			currentDamageMultiplier = math.clamp(math.round(value), 2, 25)
+			featureStates.DamageMultiplier = currentDamageMultiplier
+			if featureStates.BossAndMobAura then
+				Combat:SetShotMultiplier(currentDamageMultiplier)
+			end
+			syncWorkspaceFolderState()
+			auraTargetStatus:Set({ Content = getAuraStatusText() })
 		end,
 	})
+	uiControls.DamageMultSlider = sldDamageMultiplier
 
 	Tab:CreateSection("Survival")
 
@@ -16760,19 +17998,31 @@ do
 		Name = "Auto Heal (< 70% HP)",
 		CurrentValue = false,
 		Callback = function(enabled: boolean)
+			if _isResetting then
+				return
+			end
+			featureStates.AutoHeal = (enabled == true)
 			Combat:SetAutoHeal(enabled, 70)
-			notify("Auto Heal", if enabled then "Enabled" else "Disabled", if enabled then COLOR_OK else COLOR_ERR, 2)
+			syncWorkspaceFolderState()
+			notify("Auto Heal", enabled and "Enabled" or "Disabled", enabled and COLOR_OK or COLOR_ERR, 2)
 		end,
 	})
+	uiControls.AutoHealToggle = tglAutoHeal
 
 	tglAutoEscapeHome = Tab:CreateToggle({
 		Name = "Auto Force Home (< 30% HP)",
 		CurrentValue = false,
 		Callback = function(enabled: boolean)
+			if _isResetting then
+				return
+			end
+			featureStates.AutoForceHome = (enabled == true)
 			Combat:SetAutoEscapeHome(enabled, 30)
-			notify("Auto Force Home", if enabled then "Enabled" else "Disabled", if enabled then COLOR_OK else COLOR_ERR, 2)
+			syncWorkspaceFolderState()
+			notify("Auto Force Home", enabled and "Enabled" or "Disabled", enabled and COLOR_OK or COLOR_ERR, 2)
 		end,
 	})
+	uiControls.AutoForceHomeToggle = tglAutoEscapeHome
 
 	Tab:CreateSection("Mission")
 
@@ -16787,16 +18037,25 @@ do
 		Name = "Auto Mission",
 		CurrentValue = false,
 		Callback = function(enabled: boolean)
+			if _isResetting then
+				return
+			end
+			featureStates.AutoMission = (enabled == true)
 			Combat:SetAutoMission(enabled)
+			syncWorkspaceFolderState()
 			missionStatus:Set({ Content = Combat:GetMissionStatusText() })
-			notify("Auto Mission", if enabled then "Enabled" else "Disabled", if enabled then COLOR_OK else COLOR_ERR, 2)
+			notify("Auto Mission", enabled and "Enabled" or "Disabled", enabled and COLOR_OK or COLOR_ERR, 2)
 		end,
 	})
+	uiControls.AutoMissionToggle = tglAutoMission
 
 	tglMissionUnsafe = Tab:CreateToggle({
 		Name = "Allow Hazard Biomes Without Suit",
 		CurrentValue = false,
 		Callback = function(enabled: boolean)
+			if _isResetting then
+				return
+			end
 			Combat:SetMissionAllowUnsafeBiomes(enabled)
 		end,
 	})
@@ -16806,13 +18065,15 @@ do
 		Callback = function()
 			local ok, msg = Combat:RunMissionStepOnce()
 			missionStatus:Set({ Content = Combat:GetMissionStatusText() })
-			notify("Mission", msg, if ok then COLOR_OK else COLOR_WARN, 2.5)
+			notify("Mission", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
 		end,
 	})
 end
 
 Material:SetBeforeTeleportCallback(function()
+	featureStates.AutoLoot = false
 	tglMatAutoCollect:Set(false, true)
+	syncWorkspaceFolderState()
 end)
 
 --====================================================
@@ -16834,17 +18095,40 @@ do
 		Name = "Auto Research",
 		CurrentValue = false,
 		Callback = function(enabled: boolean)
+			if _isResetting then
+				return
+			end
+			featureStates.AutoResearch = (enabled == true)
 			Automation:SetAutoResearch(enabled)
-			notify("Auto Research", if enabled then "Enabled" else "Disabled", if enabled then COLOR_OK else COLOR_ERR, 2)
+			syncWorkspaceFolderState()
+			notify("Auto Research", enabled and "Enabled" or "Disabled", enabled and COLOR_OK or COLOR_ERR, 2)
 		end,
 	})
+	uiControls.AutoResearchToggle = tglAutoResearch
 
 	tglAutoBuyFinish = Tab:CreateToggle({
-		Name = "Auto Buy $20k Finish",
+		Name = "Auto Buy Finish Research (Level Scaled)",
 		CurrentValue = false,
 		Callback = function(enabled: boolean)
+			if _isResetting then
+				return
+			end
+			featureStates.AutoBuyFinishResearch = (enabled == true)
 			Automation:SetAutoBuyFinishResearch(enabled)
-			notify("Auto Finish Research", if enabled then "Enabled" else "Disabled", if enabled then COLOR_OK else COLOR_ERR, 2)
+			syncWorkspaceFolderState()
+			notify("Auto Finish Research", enabled and "Enabled (Level Scaled)" or "Disabled", enabled and COLOR_OK or COLOR_ERR, 2)
+		end,
+	})
+	uiControls.AutoBuyFinishToggle = tglAutoBuyFinish
+
+	Tab:CreateButton({
+		Name = "Buy Finish Research Now (Level Scaled)",
+		AccentColor = COLOR_PURPLE,
+		BadgeText = "Buy",
+		Callback = function()
+			local ok, msg = Automation:BuyFinishResearchNow()
+			researchStatus:Set({ Content = Automation:GetResearchStatusText() })
+			notify("Finish Research", msg, ok and COLOR_OK or COLOR_WARN, 3)
 		end,
 	})
 
@@ -16856,7 +18140,7 @@ do
 		BadgeText = "TP",
 		Callback = function()
 			local ok, msg = Material:TeleportToWorkbench(true)
-			notify("Workbench", msg, if ok then COLOR_OK else COLOR_WARN, 2.5)
+			notify("Workbench", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
 		end,
 	})
 
@@ -16952,6 +18236,107 @@ do
 end
 
 --====================================================
+-- RESET ALL FEATURES TO DEFAULT (On Folder Delete or Manual Reset)
+--====================================================
+local function refreshActiveTabStatus(tabName: string)
+	if tabName == "Farm" then
+		if materialStatus then
+			materialStatus:Set({ Content = Material:GetStatusText() })
+		end
+		if auraTargetStatus then
+			auraTargetStatus:Set({ Content = getAuraStatusText() })
+		end
+		if missionStatus then
+			missionStatus:Set({ Content = Combat:GetMissionStatusText() })
+		end
+	elseif tabName == "Research & Craft" then
+		if researchStatus then
+			researchStatus:Set({ Content = Automation:GetResearchStatusText() })
+		end
+	end
+end
+
+local function resetAllFeaturesToDefault(reason: string?)
+	if _isResetting then
+		return
+	end
+	_isResetting = true
+
+	dmgBoostEnabled = false
+	currentDamageMultiplier = 8
+
+	featureStates.AutoLoot = false
+	featureStates.SelectedMaterial = "ALL"
+	featureStates.BossAndMobAura = false
+	featureStates.DamageMultiplier = 8
+	featureStates.AutoHeal = false
+	featureStates.AutoForceHome = false
+	featureStates.AutoMission = false
+	featureStates.AutoResearch = false
+	featureStates.AutoBuyFinishResearch = false
+	featureStates.AntiAFK = true
+
+	-- Turn OFF all active automation/combat states and restore initial defaults
+	Material:SetAutoCollect(false)
+	Material:SetSelectedItem("ALL")
+	Material:SetSelectedItems({ "ALL" })
+	if Combat.SetBossAura then
+		Combat:SetBossAura(false)
+	end
+	Combat:SetShotMultiplier(1)
+	Combat:SetNoOverheat(false)
+	Combat:SetAutoHeal(false, 40)
+	Combat:SetAutoEscapeHome(false, 25)
+	Combat:SetAutoMission(false)
+	Combat:SetMissionAllowUnsafeBiomes(false)
+	Automation:SetAutoResearch(false)
+	Automation:SetAutoBuyFinishResearch(false)
+	Combat:SetAntiAfk(true)
+
+	-- Visually reset all UI controls with silent = true
+	if uiControls.AutoLootToggle then
+		uiControls.AutoLootToggle:Set(false, true)
+	end
+	if uiControls.MaterialDropdown then
+		uiControls.MaterialDropdown:Set("ALL", true)
+	end
+	if uiControls.BossAuraToggle then
+		uiControls.BossAuraToggle:Set(false, true)
+	end
+	if uiControls.DamageMultSlider then
+		uiControls.DamageMultSlider:Set(8, true)
+	end
+	if uiControls.AutoHealToggle then
+		uiControls.AutoHealToggle:Set(false, true)
+	end
+	if uiControls.AutoForceHomeToggle then
+		uiControls.AutoForceHomeToggle:Set(false, true)
+	end
+	if uiControls.AutoMissionToggle then
+		uiControls.AutoMissionToggle:Set(false, true)
+	end
+	if tglMissionUnsafe then
+		tglMissionUnsafe:Set(false, true)
+	end
+	if uiControls.AutoResearchToggle then
+		uiControls.AutoResearchToggle:Set(false, true)
+	end
+	if uiControls.AutoBuyFinishToggle then
+		uiControls.AutoBuyFinishToggle:Set(false, true)
+	end
+	if uiControls.AntiAfkToggle then
+		uiControls.AntiAfkToggle:Set(true, true)
+	end
+
+	-- Recreate clean default ZeroSnowHub workspace folder & icon asset
+	initWorkspaceFolder()
+	refreshActiveTabStatus(Window:GetActiveTabName())
+
+	_isResetting = false
+	notify("ZeroSnowHub", reason or "Workspace folder deleted -> Reset all features to default!", COLOR_INFO, 3.5)
+end
+
+--====================================================
 -- TAB 5: SETTINGS
 --====================================================
 do
@@ -16963,43 +18348,68 @@ do
 		Name = "Anti-AFK",
 		CurrentValue = true,
 		Callback = function(enabled: boolean)
+			if _isResetting then
+				return
+			end
+			featureStates.AntiAFK = (enabled == true)
 			Combat:SetAntiAfk(enabled)
-			notify("Anti-AFK", if enabled then "Enabled" else "Disabled", if enabled then COLOR_OK else COLOR_ERR, 2)
+			syncWorkspaceFolderState()
+			notify("Anti-AFK", enabled and "Enabled" or "Disabled", enabled and COLOR_OK or COLOR_ERR, 2)
+		end,
+	})
+	uiControls.AntiAfkToggle = tglAntiAfk
+
+	Tab:CreateSection("Workspace Data (ZeroSnowHub)")
+
+	Tab:CreateParagraph({
+		Title = "Executor Workspace Folder",
+		Content = "Folder: ZeroSnowHub (contains assets/cartoon_icon.png, ActiveFeatures.json, README_STATUS.txt, EnabledFeatures/*.ON.txt).\nDelete the ZeroSnowHub folder at any time to automatically reset all features to default.",
+		AccentColor = COLOR_INFO,
+	})
+
+	Tab:CreateButton({
+		Name = "Reset All Features to Default",
+		AccentColor = COLOR_WARN,
+		BadgeText = "Reset",
+		Callback = function()
+			if type(execDelFolder) == "function" and isfolder("ZeroSnowHub") then
+				pcall(execDelFolder, "ZeroSnowHub")
+			end
+			resetAllFeaturesToDefault("Reset all features to initial default state!")
 		end,
 	})
 end
 
 --====================================================
--- STATUS REFRESH & LIFECYCLE
+-- STATUS REFRESH & LIFECYCLE (monitorThread 1.5s)
 --====================================================
 local monitorActive = true
 
-local function refreshActiveTabStatus(tabName: string)
-	if not monitorActive then
-		return
-	end
-	if tabName == "Farm" then
-		materialStatus:Set({ Content = Material:GetStatusText() })
-		dmgBoostStatus:Set({ Content = getDmgBoostStatusText() })
-		missionStatus:Set({ Content = Combat:GetMissionStatusText() })
-	elseif tabName == "Research & Craft" then
-		researchStatus:Set({ Content = Automation:GetResearchStatusText() })
-	end
-end
-
 Combat:SetStateSyncCallback(function()
-	if not monitorActive then
+	if not monitorActive or _isResetting then
 		return
 	end
-	tglMatAutoCollect:Set(Material:IsAutoCollecting(), true)
+	local lootOn = Material:IsAutoCollecting()
+	featureStates.AutoLoot = lootOn
+	tglMatAutoCollect:Set(lootOn, true)
+
 	local st = Combat:GetToggleStates()
+	featureStates.AutoHeal = st.AutoHeal == true
+	featureStates.AutoForceHome = st.AutoEscapeHome == true
+	featureStates.AutoMission = st.AutoMission == true
 	tglAutoHeal:Set(st.AutoHeal, true)
 	tglAutoEscapeHome:Set(st.AutoEscapeHome, true)
 	tglAutoMission:Set(st.AutoMission, true)
+	syncWorkspaceFolderState()
 	refreshActiveTabStatus(Window:GetActiveTabName())
 end)
 
-Window:OnTabChanged(refreshActiveTabStatus)
+Window:OnTabChanged(function(tabName: string)
+	if not monitorActive then
+		return
+	end
+	refreshActiveTabStatus(tabName)
+end)
 
 local homeKeyConn: RBXScriptConnection? = UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
 	if gameProcessed or UserInputService:GetFocusedTextBox() then
@@ -17017,6 +18427,12 @@ local function unloadAll()
 		homeKeyConn:Disconnect()
 		homeKeyConn = nil
 	end
+	pcall(function()
+		local mirror = workspace:FindFirstChild("ZeroSnowHub_Workspace")
+		if mirror then
+			mirror:Destroy()
+		end
+	end)
 	Combat:Destroy()
 	Material:Destroy()
 	Automation:Destroy()
@@ -17039,12 +18455,26 @@ rawset(_G, "ZeroSnowHub", {
 	Material = Material,
 	Automation = Automation,
 	Combat = Combat,
+	ResetToDefault = resetAllFeaturesToDefault,
 	Unload = unloadAll,
 })
 
-task.spawn(function()
+local monitorThread = task.spawn(function()
 	while monitorActive do
-		task.wait(0.85)
+		task.wait(1.5)
+		if not monitorActive then
+			break
+		end
+		if not _isResetting then
+			if hasExecFs and workspaceFolderInitialized then
+				if not isfolder("ZeroSnowHub") or not isfile("ZeroSnowHub/ActiveFeatures.json") then
+					resetAllFeaturesToDefault("ZeroSnowHub folder deleted -> Reset to initial state!")
+				end
+			end
+			if inGameWorkspaceInitialized and not workspace:FindFirstChild("ZeroSnowHub_Workspace") then
+				resetAllFeaturesToDefault("ZeroSnowHub workspace folder removed -> Reset to initial state!")
+			end
+		end
 		if monitorActive and Window:IsVisible() and not Window:IsMinimized() then
 			if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
 				refreshActiveTabStatus(Window:GetActiveTabName())
