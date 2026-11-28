@@ -10,7 +10,7 @@ end
 
 do
 	local prevZeroSnow = rawget(_G, "__ZeroSnowHubCleanup")
-	local prevLegacy = rawget(_G, "__RayfieldMenuCleanup")
+	local prevLegacy = rawget(_G, "__ZeroSnowMenuCleanup")
 	if type(prevZeroSnow) == "function" then
 		pcall(prevZeroSnow)
 	end
@@ -21,8 +21,8 @@ end
 
 local UserInputService = game:GetService("UserInputService")
 
--- === MODULE: RayfieldLib ===
-local Rayfield = (function()
+-- === MODULE: ZeroSnowUILib ===
+local ZeroSnowUI = (function()
 --[[
 	ZeroSnowHub UI Framework
 	Native Luau UI Framework with Frosted Glacial Obsidian (ZeroSnow) aesthetic.
@@ -148,11 +148,11 @@ local THEME = {
 local TWEEN_FAST = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local TWEEN_MED = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
-local RayfieldLib = {}
+local ZeroSnowUILib = {}
 local lowEndMode = false
 local isTouchOnly = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 
-function RayfieldLib:SetLowEndMode(enabled: boolean)
+function ZeroSnowUILib:SetLowEndMode(enabled: boolean)
 	lowEndMode = enabled == true
 end
 
@@ -528,7 +528,7 @@ local function resolveZeroSnowIconAsset(): string?
 	return ensurePortalLogoAsset(false)
 end
 
-function RayfieldLib:EnsureIconAsset(forceRewrite: boolean?): string?
+function ZeroSnowUILib:EnsureIconAsset(forceRewrite: boolean?): string?
 	return ensurePortalLogoAsset(forceRewrite)
 end
 
@@ -711,7 +711,7 @@ end
 
 local buildZeroSnowVectorEmblem = buildZeroSnowVectorIcon
 
-function RayfieldLib:CreateWindow(config)
+function ZeroSnowUILib:CreateWindow(config)
 	local cfg = config or {}
 	local windowTitle = cfg.Name or "ZeroSnowHub"
 	local windowSubtitle = cfg.Subtitle or "PortalGenuis"
@@ -728,7 +728,7 @@ function RayfieldLib:CreateWindow(config)
 
 	-- Remove older instance if re-executed (auto-destroy ZeroSnowHubGui + legacy GUIs)
 	for _, holder in ipairs({ guiParent, PlayerGui }) do
-		for _, oldName in ipairs({ "ZeroSnowHubGui", "OkaTHUBGui", "RayfieldMenuGui" }) do
+		for _, oldName in ipairs({ "ZeroSnowHubGui", "OkaTHUBGui", "ZeroSnowMenuGui" }) do
 			local okFind, oldGui = pcall(function()
 				return holder and holder:FindFirstChild(oldName)
 			end)
@@ -2408,7 +2408,7 @@ function RayfieldLib:CreateWindow(config)
 			local knob = Instance.new("Frame")
 			knob.Active = false
 			knob.AnchorPoint = Vector2.new(0, 0.5)
-			knob.Position = ((value) and (UDim2.new(1, -21, 0.5, 0)) or (UDim2.new(0)), 3, 0.5, 0)
+			knob.Position = ((value) and (UDim2.new(1, -21, 0.5, 0)) or (UDim2.new(0, 3, 0.5, 0)))
 			knob.Size = UDim2.fromOffset(18, 18)
 			knob.BackgroundColor3 = THEME.Knob
 			knob.BorderSizePixel = 0
@@ -2429,7 +2429,7 @@ function RayfieldLib:CreateWindow(config)
 					Transparency = ((value) and (0.48) or (0.28)),
 				})
 				tween(knob, TWEEN_FAST, {
-					Position = ((value) and (UDim2.new(1, -21, 0.5, 0)) or (UDim2.new(0)), 3, 0.5, 0),
+					Position = ((value) and (UDim2.new(1, -21, 0.5, 0)) or (UDim2.new(0, 3, 0.5, 0))),
 				})
 			end
 
@@ -3318,7 +3318,7 @@ function RayfieldLib:CreateWindow(config)
 	return Window
 end
 
-return RayfieldLib
+return ZeroSnowUILib
 end)()
 
 -- === MODULE: MaterialModule ===
@@ -15013,7 +15013,7 @@ local function updateMobEsp()
 	end
 	if not mobEspFolder or mobEspFolder.Parent ~= cam then
 		mobEspFolder = Instance.new("Folder")
-		mobEspFolder.Name = "RayfieldMobESP"
+		mobEspFolder.Name = "ZeroSnowUIMobESP"
 		mobEspFolder.Parent = cam
 	end
 
@@ -17559,7 +17559,7 @@ local COLOR_INFO = Color3.fromRGB(56, 189, 248)
 local COLOR_FROST = Color3.fromRGB(125, 211, 252)
 local COLOR_PURPLE = Color3.fromRGB(192, 132, 252)
 
-local Window = Rayfield:CreateWindow({
+local Window = ZeroSnowUI:CreateWindow({
 	Name = "ZeroSnowHub",
 	Subtitle = "PortalGenuis",
 	ToggleKey = Enum.KeyCode.RightShift,
@@ -17853,7 +17853,7 @@ local function initWorkspaceFolder()
 		makefolder("ZeroSnowHub")
 		makefolder("ZeroSnowHub/assets")
 		makefolder("ZeroSnowHub/EnabledFeatures")
-		Rayfield:EnsureIconAsset(true)
+		ZeroSnowUI:EnsureIconAsset(true)
 		workspaceFolderInitialized = true
 	end
 	syncWorkspaceFolderState()
@@ -18440,8 +18440,8 @@ local function unloadAll()
 	if rawget(_G, "__ZeroSnowHubCleanup") == unloadAll then
 		rawset(_G, "__ZeroSnowHubCleanup", nil)
 	end
-	if rawget(_G, "__RayfieldMenuCleanup") == unloadAll then
-		rawset(_G, "__RayfieldMenuCleanup", nil)
+	if rawget(_G, "__ZeroSnowMenuCleanup") == unloadAll then
+		rawset(_G, "__ZeroSnowMenuCleanup", nil)
 	end
 	if rawget(_G, "ZeroSnowHub") ~= nil then
 		rawset(_G, "ZeroSnowHub", nil)
@@ -18449,7 +18449,7 @@ local function unloadAll()
 end
 
 rawset(_G, "__ZeroSnowHubCleanup", unloadAll)
-rawset(_G, "__RayfieldMenuCleanup", unloadAll)
+rawset(_G, "__ZeroSnowMenuCleanup", unloadAll)
 rawset(_G, "ZeroSnowHub", {
 	Window = Window,
 	Material = Material,
