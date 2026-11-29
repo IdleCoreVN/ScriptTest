@@ -15275,8 +15275,30 @@ end
 
 local syncServerAimToPosition: (Vector3, boolean?) -> ()
 
+local function resolveExecGlobalFn(fnName: string): any
+	local okG, genv = pcall(function()
+		return getgenv and getgenv()
+	end)
+	if okG and type(genv) == "table" and type(genv[fnName]) == "function" then
+		return genv[fnName]
+	end
+	local okF, fenv = pcall(function()
+		return getfenv and getfenv(0)
+	end)
+	if okF and type(fenv) == "table" and type(fenv[fnName]) == "function" then
+		return fenv[fnName]
+	end
+	local raw = rawget(_G, fnName)
+	if type(raw) == "function" then
+		return raw
+	end
+	return nil
+end
+
 local function clearLockedAimState()
 	State.LockedAimPos = nil
+	State.LockedTargetModel = nil
+	State.LockedTargetRoot = nil
 	local char = LocalPlayer.Character
 	if char then
 		pcall(function()
@@ -15340,9 +15362,9 @@ local function installAimHook()
 	_G.PG_AimLock = ourAimLockFn
 	rawset(_G, "PG_AimLock", ourAimLockFn)
 
-	-- Sync into game environment _G on DeltaX Mobile / executors so game LocalScripts see PG_AimLock
+	-- Sync into game environment _G on DeltaX Mobile / executors
 	pcall(function()
-		local getrenvFn = rawget(_G, "getrenv") or (getgenv and getgenv().getrenv)
+		local getrenvFn = resolveExecGlobalFn("getrenv")
 		if type(getrenvFn) == "function" then
 			local renv = getrenvFn()
 			if type(renv) == "table" and type(renv._G) == "table" then
@@ -15351,18 +15373,25 @@ local function installAimHook()
 		end
 	end)
 
-	-- Directly hook ReplicatedStorage.VirtualInput.aim on the shared required module table
-	if not State.VirtualInputHooked then
-		pcall(function()
-			local viMod = ReplicatedStorage:FindFirstChild("VirtualInput")
-			if viMod and viMod:IsA("ModuleScript") then
-				local okReq, viTbl = pcall(require, viMod)
-				if okReq and type(viTbl) == "table" and type(viTbl.aim) == "function" then
-					State.VirtualInputHooked = true
-					if not viTbl._zsOrigAim then
-						viTbl._zsOrigAim = viTbl.aim
+	-- Directly hook ReplicatedStorage.VirtualInput.aim AND inject PG_AimLock into VirtualInput's real function environment _G
+	pcall(function()
+		local viMod = ReplicatedStorage:FindFirstChild("VirtualInput")
+		if viMod and viMod:IsA("ModuleScript") then
+			local okReq, viTbl = pcall(require, viMod)
+			if okReq and type(viTbl) == "table" and type(viTbl.aim) == "function" then
+				if not viTbl._zsOrigAim then
+					viTbl._zsOrigAim = viTbl.aim
+				end
+				local origAim = viTbl._zsOrigAim
+				-- Inject PG_AimLock directly into origAim's own _G table so even cached local references to origAim see PG_AimLock!
+				pcall(function()
+					local viEnv = getfenv and getfenv(origAim)
+					if type(viEnv) == "table" and type(viEnv._G) == "table" then
+						viEnv._G.PG_AimLock = ourAimLockFn
 					end
-					local origAim = viTbl._zsOrigAim
+				end)
+				if not State.VirtualInputHooked then
+					State.VirtualInputHooked = true
 					viTbl.aim = function(...)
 						if not destroyed and typeof(State.LockedAimPos) == "Vector3" then
 							return State.LockedAimPos
@@ -15377,8 +15406,8 @@ local function installAimHook()
 					end
 				end
 			end
-		end)
-	end
+		end
+	end)
 end
 
 local function getLosRayParams(char: Model?): RaycastParams
@@ -15896,39 +15925,244 @@ syncServerAimToPosition = function(aimPos: Vector3, faceTarget: boolean?)
 	end
 end
 
-local function resetToolClientCooldownUpvalues(tool: Tool)
-	pcall(function()
-		local gcFn = rawget(_G, "getconnections") or (getgenv and getgenv().getconnections)
-		local guvFn = (debug and debug.getupvalues) or rawget(_G, "getupvalues") or (getgenv and getgenv().getupvalues)
-		local suvFn = (debug and debug.setupvalue) or rawget(_G, "setupvalue") or (getgenv and getgenv().setupvalue)
-		if type(gcFn) ~= "function" then
-			return
+local COMBAT_FIRE_REMOTES: { [string]: boolean } = {
+	WeaponFire = true,
+	LaserGunFire = true,
+	FreezeGunEvent = true,
+	LaserCut = true,
+	TimeKnife = true,
+	CruiserFire = true,
+}
+
+local function retargetWeaponRemoteArgs(
+	remName: string,
+	rawArgs: { any },
+	aimPos: Vector3,
+	targetModel: Model?,
+	targetRoot: BasePart?,
+	playerRoot: BasePart?
+): { any }
+	local out = table.clone(rawArgs)
+	local originPos = (playerRoot and (playerRoot.Position + Vector3.new(0, 1.4, 0))) or aimPos
+	local delta = aimPos - originPos
+	local unitDir = (delta.Magnitude > 0.05) and delta.Unit or Vector3.new(0, 0, -1)
+
+	if remName == "CyberArm" then
+		local act = out[1]
+		if act == "strike" or act == "slam" or act == "aim" or act == "grab" then
+			out[2] = aimPos
 		end
-		local nowClk = os.clock()
-		for _, conn in ipairs(gcFn(tool.Activated)) do
-			local fn = conn.Function
-			if type(fn) == "function" then
-				if type(guvFn) == "function" and type(suvFn) == "function" then
-					local okUv, uvs = pcall(guvFn, fn)
-					if okUv and type(uvs) == "table" then
-						for idx, val in pairs(uvs) do
-							if type(val) == "number" and val > 10 and val <= nowClk + 30 then
-								pcall(suvFn, fn, idx, 0)
-							end
-						end
-					end
-				end
-				task.spawn(fn)
-			elseif type(conn.Fire) == "function" then
-				task.spawn(function()
-					pcall(conn.Fire, conn)
-				end)
+		return out
+	elseif remName == "EvilTech" then
+		local act = out[1]
+		if act == "hack" and targetModel then
+			out[2] = targetModel
+		elseif act == "blast" or act == "blastAim" then
+			out[2] = unitDir
+		end
+		return out
+	end
+
+	local vectorCount = 0
+	for i = 1, #out do
+		if typeof(out[i]) == "Vector3" then
+			vectorCount += 1
+		end
+	end
+
+	local seenVec = 0
+	for i = 1, #out do
+		local v = out[i]
+		local tv = typeof(v)
+		if tv == "Vector3" then
+			seenVec += 1
+			local mag = v.Magnitude
+			local distFromPlayer = playerRoot and (v - playerRoot.Position).Magnitude or 999
+			if vectorCount >= 2 and seenVec == 1 and distFromPlayer <= 6.5 then
+				-- 1st Vector3 near character is Muzzle/Origin position -> refresh to current shoulder/muzzle
+				out[i] = originPos
+			elseif mag >= 0.92 and mag <= 1.08 and distFromPlayer > 6.5 then
+				-- Unit direction vector
+				out[i] = unitDir
+			else
+				-- Target / Hit world position
+				out[i] = aimPos
+			end
+		elseif tv == "CFrame" then
+			local distFromPlayer = playerRoot and (v.Position - playerRoot.Position).Magnitude or 999
+			if distFromPlayer <= 6.5 then
+				out[i] = CFrame.lookAt(originPos, aimPos)
+			else
+				out[i] = CFrame.lookAt(aimPos, aimPos + unitDir)
+			end
+		elseif tv == "Instance" then
+			if v:IsA("BasePart") and targetRoot and (not LocalPlayer.Character or not v:IsDescendantOf(LocalPlayer.Character)) then
+				out[i] = targetRoot
+			elseif v:IsA("Model") and targetModel and v ~= LocalPlayer.Character then
+				out[i] = targetModel
 			end
 		end
+	end
+
+	if #out == 0 then
+		out[1] = aimPos
+	end
+	return out
+end
+
+-- 1 Beam Shot = Multi-Shot Packet Duplicator (__namecall & RemoteEvent.FireServer hook)
+local function installMultiBeamRemoteHook()
+	if State.MultiBeamHookInstalled then
+		return
+	end
+	State.CapturedRemoteArgs = State.CapturedRemoteArgs or {}
+
+	local hookmm = resolveExecGlobalFn("hookmetamethod")
+	local getncm = resolveExecGlobalFn("getnamecallmethod")
+	if type(hookmm) ~= "function" or type(getncm) ~= "function" then
+		return
+	end
+
+	pcall(function()
+		local oldNamecall: any
+		oldNamecall = hookmm(game, "__namecall", function(self: any, ...)
+			local method = getncm()
+			if not destroyed and not State._inMultiFire and (method == "FireServer" or method == "fireserver") and typeof(self) == "Instance" and self:IsA("RemoteEvent") then
+				local remName = self.Name
+				local isCombatRem = COMBAT_FIRE_REMOTES[remName] == true
+				local rawArgs = { ... }
+
+				if not isCombatRem and (remName == "CyberArm" or remName == "EvilTech") then
+					local act = rawArgs[1]
+					if act == "strike" or act == "slam" or act == "hack" or act == "blast" then
+						isCombatRem = true
+					end
+				end
+
+				if isCombatRem then
+					State.CapturedRemoteArgs[remName] = {
+						remote = self,
+						args = table.clone(rawArgs),
+					}
+
+					local boostActive = State.BossAura or (( tonumber(State.ShotMultiplier) or 1 ) > 1)
+					if boostActive then
+						local char, hum, root = getCharParts()
+						local liveTarget = getBestBossOrMobTarget(135, 135)
+						local aimPos = (liveTarget and getTargetAimPosition(liveTarget, 1))
+							or (typeof(State.LockedAimPos) == "Vector3" and State.LockedAimPos)
+							or nil
+						local tModel = (liveTarget and liveTarget.model) or State.LockedTargetModel
+						local tRoot = (liveTarget and liveTarget.root) or State.LockedTargetRoot
+
+						local sendArgs = rawArgs
+						if aimPos and root then
+							sendArgs = retargetWeaponRemoteArgs(remName, rawArgs, aimPos, tModel, tRoot, root)
+						end
+
+						local mult = math.clamp(tonumber(State.ShotMultiplier) or 8, 2, 25)
+						local instantCopies = math.min(3, mult - 1)
+						local streamCopies = math.max(0, (mult - 1) - instantCopies)
+
+						State._inMultiFire = true
+						clearWeaponHeat(char, char and char:FindFirstChildOfClass("Tool") or nil)
+						for _ = 1, instantCopies do
+							pcall(oldNamecall, self, table.unpack(sendArgs))
+						end
+						State._inMultiFire = false
+
+						if streamCopies > 0 and not State._streamBurstRunning then
+							State._streamBurstRunning = true
+							local baseTemplate = table.clone(rawArgs)
+							task.spawn(function()
+								for sIdx = 1, streamCopies do
+									task.wait(0.032)
+									if destroyed or (not State.BossAura and (tonumber(State.ShotMultiplier) or 1) <= 1) then
+										break
+									end
+									local cNow, hNow, rNow = getCharParts()
+									if not cNow or not hNow or not rNow or hNow.Health <= 0 then
+										break
+									end
+									clearWeaponHeat(cNow, cNow:FindFirstChildOfClass("Tool"))
+									local tNow = getBestBossOrMobTarget(135, 135)
+									local posNow = (tNow and getTargetAimPosition(tNow, sIdx + 1)) or aimPos
+									local stepArgs = baseTemplate
+									if posNow then
+										syncServerAimToPosition(posNow, State.BossAura)
+										stepArgs = retargetWeaponRemoteArgs(
+											remName,
+											baseTemplate,
+											posNow,
+											(tNow and tNow.model) or tModel,
+											(tNow and tNow.root) or tRoot,
+											rNow
+										)
+									end
+									State._inMultiFire = true
+									pcall(function()
+										self:FireServer(table.unpack(stepArgs))
+									end)
+									State._inMultiFire = false
+								end
+								State._streamBurstRunning = false
+							end)
+						end
+
+						return oldNamecall(self, table.unpack(sendArgs))
+					end
+				end
+			end
+			return oldNamecall(self, ...)
+		end)
+		State.MultiBeamHookInstalled = true
 	end)
 end
 
-local function fireDirectWeaponRemote(tool: Tool?, aimPos: Vector3)
+-- Melee & Weapon Hitbox Touch Aura (firetouchinterest on DeltaX Mobile)
+local function pulseTouchHitboxAura(char: Model, target: any)
+	if not char or not target or not target.model or not target.root or not target.root.Parent then
+		return
+	end
+	local fti = resolveExecGlobalFn("firetouchinterest")
+	if type(fti) ~= "function" then
+		return
+	end
+	local targetParts = { target.root }
+	local tHead = target.model:FindFirstChild("Head")
+	if tHead and tHead:IsA("BasePart") and tHead ~= target.root then
+		table.insert(targetParts, tHead)
+	end
+
+	local function touchWithTool(tool: Tool?)
+		if not tool or isPortalGunTool(tool) then
+			return
+		end
+		for _, d in ipairs(tool:GetDescendants()) do
+			if d:IsA("BasePart") then
+				for _, tp in ipairs(targetParts) do
+					pcall(fti, d, tp, 0)
+					pcall(fti, d, tp, 1)
+				end
+			end
+		end
+	end
+
+	local held = char:FindFirstChildOfClass("Tool")
+	if held then
+		touchWithTool(held)
+	end
+end
+
+local function fireDirectWeaponRemote(
+	char: Model,
+	root: BasePart,
+	tool: Tool?,
+	aimPos: Vector3,
+	targetModel: Model?,
+	targetRoot: BasePart?,
+	burstCount: number?
+)
 	if not tool or isPortalGunTool(tool) then
 		return
 	end
@@ -15941,12 +16175,29 @@ local function fireDirectWeaponRemote(tool: Tool?, aimPos: Vector3)
 	elseif tName == "LaserCutter" then
 		remName = "LaserCut"
 	end
-	local rem = ReplicatedStorage:FindFirstChild(remName)
-	if rem and rem:IsA("RemoteEvent") then
+
+	local captured = State.CapturedRemoteArgs and State.CapturedRemoteArgs[remName]
+	local rem = (captured and captured.remote) or ReplicatedStorage:FindFirstChild(remName)
+	if not rem or not rem:IsA("RemoteEvent") then
+		return
+	end
+
+	local sendArgs: { any }
+	if captured and type(captured.args) == "table" and #captured.args > 0 then
+		sendArgs = retargetWeaponRemoteArgs(remName, captured.args, aimPos, targetModel, targetRoot, root)
+	else
+		sendArgs = { aimPos }
+	end
+
+	local shots = math.clamp(tonumber(burstCount) or 1, 1, 6)
+	State._inMultiFire = true
+	for _ = 1, shots do
+		clearWeaponHeat(char, tool)
 		pcall(function()
-			rem:FireServer(aimPos)
+			rem:FireServer(table.unpack(sendArgs))
 		end)
 	end
+	State._inMultiFire = false
 end
 
 local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: any, aimPos: Vector3)
@@ -15957,7 +16208,12 @@ local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: 
 	local srvNow = workspace:GetServerTimeNow()
 	local dist = target.dist or (aimPos - root.Position).Magnitude
 
-	-- Channel 2 — Mech CyberArm (ReplicatedStorage.CyberArm; uses attribute MechDeployed)
+	-- Channel 2 — Touch Hitbox Aura (for any melee / physical hitbox tool)
+	if dist <= 35 then
+		pulseTouchHitboxAura(char, target)
+	end
+
+	-- Channel 3 — Mech CyberArm (ReplicatedStorage.CyberArm; uses attribute MechDeployed)
 	local mechLv = tonumber(char:GetAttribute("MechLevel")) or 0
 	if mechLv > 0 and dist <= 28 then
 		if not CyberArmRemote or not CyberArmRemote.Parent then
@@ -15973,13 +16229,13 @@ local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: 
 			pcall(function()
 				CyberArmRemote:FireServer("aim", aimPos)
 			end)
-			if (tonumber(LocalPlayer:GetAttribute("ArmReady_strike")) or 0) <= srvNow and (now - lastArmStrikeAt >= 0.14) then
+			if (tonumber(LocalPlayer:GetAttribute("ArmReady_strike")) or 0) <= srvNow and (now - lastArmStrikeAt >= 0.12) then
 				lastArmStrikeAt = now
 				pcall(function()
 					CyberArmRemote:FireServer("strike", aimPos)
 				end)
 			end
-			if mechLv >= 3 and dist <= 18 and (tonumber(LocalPlayer:GetAttribute("ArmReady_slam")) or 0) <= srvNow and (now - lastArmSlamAt >= 0.25) then
+			if mechLv >= 3 and dist <= 18 and (tonumber(LocalPlayer:GetAttribute("ArmReady_slam")) or 0) <= srvNow and (now - lastArmSlamAt >= 0.22) then
 				lastArmSlamAt = now
 				pcall(function()
 					CyberArmRemote:FireServer("slam", aimPos)
@@ -15988,7 +16244,7 @@ local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: 
 		end
 	end
 
-	-- Channel 3 — Evil Eye Tech (ReplicatedStorage.EvilTech)
+	-- Channel 4 — Evil Eye Tech (ReplicatedStorage.EvilTech)
 	local eyeLv = tonumber(LocalPlayer:GetAttribute("EyeLevel")) or 0
 	if eyeLv >= 3 then
 		if not EvilTechRemote or not EvilTechRemote.Parent then
@@ -16002,13 +16258,13 @@ local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: 
 				end)
 			end
 			if LocalPlayer:GetAttribute("EyePatchOn") == true then
-				if eyeLv >= 3 and dist <= 65 and (tonumber(LocalPlayer:GetAttribute("EvilReady_hack")) or 0) <= srvNow and (now - lastEvilHackAt >= 0.25) then
+				if eyeLv >= 3 and dist <= 65 and (tonumber(LocalPlayer:GetAttribute("EvilReady_hack")) or 0) <= srvNow and (now - lastEvilHackAt >= 0.22) then
 					lastEvilHackAt = now
 					pcall(function()
 						EvilTechRemote:FireServer("hack", target.model)
 					end)
 				end
-				if eyeLv >= 5 and dist <= 90 and (tonumber(LocalPlayer:GetAttribute("EvilReady_blast")) or 0) <= srvNow and (now - lastEvilBlastAt >= 0.35) then
+				if eyeLv >= 5 and dist <= 90 and (tonumber(LocalPlayer:GetAttribute("EvilReady_blast")) or 0) <= srvNow and (now - lastEvilBlastAt >= 0.30) then
 					lastEvilBlastAt = now
 					local bDelta = aimPos - (root.Position + Vector3.new(0, 1.5, 0))
 					if bDelta.Magnitude > 0.05 then
@@ -16029,8 +16285,8 @@ local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: 
 		end
 	end
 
-	-- Channel 4 — Time Knife (ReplicatedStorage.TimeKnife)
-	if LocalPlayer:GetAttribute("TimeStopActive") == true and (now - lastTimeKnifeAt >= 0.05) then
+	-- Channel 5 — Time Knife (ReplicatedStorage.TimeKnife)
+	if LocalPlayer:GetAttribute("TimeStopActive") == true and (now - lastTimeKnifeAt >= 0.04) then
 		lastTimeKnifeAt = now
 		if not TimeKnifeRemote or not TimeKnifeRemote.Parent then
 			TimeKnifeRemote = ReplicatedStorage:FindFirstChild("TimeKnife")
@@ -16045,18 +16301,36 @@ end
 
 local burstToolLastAt: { [Tool]: number } = setmetatable({}, { __mode = "k" }) :: any
 
-local function pulseWeaponOnce(char: Model, held: Tool?, aimPos: Vector3)
+local function pulseWeaponOnce(char: Model, root: BasePart, held: Tool?, aimPos: Vector3, target: any, isAuraAutoTap: boolean?)
 	clearWeaponHeat(char, held)
 	if not held or held.Parent ~= char or isPortalGunTool(held) then
 		return
 	end
-	burstToolLastAt[held] = os.clock()
-	resetToolClientCooldownUpvalues(held)
-	pcall(function()
-		held:Deactivate()
-		held:Activate()
-	end)
-	fireDirectWeaponRemote(held, aimPos)
+	local tModel = target and target.model or State.LockedTargetModel
+	local tRoot = target and target.root or State.LockedTargetRoot
+
+	-- 1) Fire direct/captured server RemoteEvent burst immediately
+	local directCopies = ((State.BossAura or (tonumber(State.ShotMultiplier) or 1) > 1) and 2 or 1)
+	fireDirectWeaponRemote(char, root, held, aimPos, tModel, tRoot, directCopies)
+
+	-- 2) MobileControls-style clean Activate -> delayed Deactivate tap (never corrupts upvalues and never cancels active hold)
+	local nowClk = os.clock()
+	if isAuraAutoTap then
+		if nowClk - (State.LastAuraToolTapAt or 0) >= 0.14 then
+			State.LastAuraToolTapAt = nowClk
+			burstToolLastAt[held] = nowClk
+			pcall(function()
+				held:Activate()
+			end)
+			task.delay(0.08, function()
+				if held and held.Parent == char and State.BossAura then
+					pcall(function()
+						held:Deactivate()
+					end)
+				end
+			end)
+		end
+	end
 end
 
 local function fireWeaponBurst(heldOverride: Tool?, _charOverride: Model?, _extraCountOnly: number?)
@@ -16076,22 +16350,24 @@ local function fireWeaponBurst(heldOverride: Tool?, _charOverride: Model?, _extr
 	local target = getBestBossOrMobTarget(135, 135)
 	local initialAimPos = target and getTargetAimPosition(target, 1) or (root.Position + root.CFrame.LookVector * 45)
 	if target then
+		State.LockedTargetModel = target.model
+		State.LockedTargetRoot = target.root
 		syncServerAimToPosition(initialAimPos, State.BossAura)
 		fireAuxiliaryCombatChannels(char, root, target, initialAimPos)
 	end
 
 	if (State.ShotMultiplier or 1) <= 1 and not State.BossAura then
 		if held and held.Parent == char then
-			pulseWeaponOnce(char, held, initialAimPos)
+			pulseWeaponOnce(char, root, held, initialAimPos, target, false)
 		end
 		return
 	end
 
 	if held and held.Parent == char then
-		pulseWeaponOnce(char, held, initialAimPos)
+		pulseWeaponOnce(char, root, held, initialAimPos, target, false)
 	end
 
-	local extraPulses = math.clamp((tonumber(State.ShotMultiplier) or 1) - 1, 1, 16)
+	local extraPulses = math.clamp((tonumber(State.ShotMultiplier) or 1) - 1, 1, 20)
 	if extraPulses <= 0 then
 		return
 	end
@@ -16100,7 +16376,7 @@ local function fireWeaponBurst(heldOverride: Tool?, _charOverride: Model?, _extr
 	isBurstingShot = true
 	task.spawn(function()
 		for pulseIdx = 1, extraPulses do
-			task.wait(0.048)
+			task.wait(0.036)
 			if destroyed or ((State.ShotMultiplier or 1) <= 1 and not State.BossAura) then
 				break
 			end
@@ -16116,11 +16392,13 @@ local function fireWeaponBurst(heldOverride: Tool?, _charOverride: Model?, _extr
 			local liveTarget = getBestBossOrMobTarget(135, 135)
 			local aimPosNow: Vector3 = initialAimPos
 			if liveTarget then
+				State.LockedTargetModel = liveTarget.model
+				State.LockedTargetRoot = liveTarget.root
 				aimPosNow = getTargetAimPosition(liveTarget, pulseIdx + 1)
 				syncServerAimToPosition(aimPosNow, State.BossAura)
 			end
 			if toolNow and toolNow.Parent == cNow then
-				pulseWeaponOnce(cNow, toolNow, aimPosNow)
+				pulseWeaponOnce(cNow, rNow, toolNow, aimPosNow, liveTarget, false)
 			end
 			if liveTarget then
 				fireAuxiliaryCombatChannels(cNow, rNow, liveTarget, aimPosNow)
@@ -16149,6 +16427,7 @@ local function refreshWeaponHook()
 		return
 	end
 	installAimHook()
+	installMultiBeamRemoteHook()
 
 	local hookedTools: { [Tool]: boolean } = {}
 	local function hookTool(inst: Instance)
@@ -16158,7 +16437,7 @@ local function refreshWeaponHook()
 		hookedTools[inst] = true
 		table.insert(burstToolConns, inst.Activated:Connect(function()
 			local nowClk = os.clock()
-			if destroyed or _burstRunning or isBurstingShot or (nowClk - (burstToolLastAt[inst] or 0)) < 0.045 then
+			if destroyed or _burstRunning or isBurstingShot or (nowClk - (burstToolLastAt[inst] or 0)) < 0.04 then
 				return
 			end
 			clearWeaponHeat(LocalPlayer.Character, inst)
@@ -16184,6 +16463,7 @@ end
 
 local function startBossAuraLoop(myToken: number)
 	installAimHook()
+	installMultiBeamRemoteHook()
 	task.spawn(function()
 		local cycleTick = 0
 		while State.BossAura and myToken == bossAuraToken and not destroyed do
@@ -16196,7 +16476,7 @@ local function startBossAuraLoop(myToken: number)
 			end
 
 			local auraRange = tonumber(State.BossAuraRange) or 85
-			local target = getBestBossOrMobTarget(auraRange, math.max(auraRange, 130))
+			local target = getBestBossOrMobTarget(auraRange, math.max(auraRange, 135))
 			if not target or not target.model or not target.model.Parent then
 				clearLockedAimState()
 				State.LastAuraTargetName = "Scanning..."
@@ -16205,6 +16485,8 @@ local function startBossAuraLoop(myToken: number)
 			end
 
 			cycleTick += 1
+			State.LockedTargetModel = target.model
+			State.LockedTargetRoot = target.root
 			State.LastAuraTargetName = string.format(
 				"%s (%dm • HP %d)",
 				tostring(target.name or target.displayName or "Target"),
@@ -16228,13 +16510,13 @@ local function startBossAuraLoop(myToken: number)
 				held = equipBestWeapon(preferMode) or equipBestWeapon("ranged") or equipBestWeapon("melee")
 			end
 			if held and held.Parent == char and not isPortalGunTool(held) then
-				pulseWeaponOnce(char, held, aimPos)
+				pulseWeaponOnce(char, root, held, aimPos, target, true)
 			end
 
-			-- Channels 2, 3, 4 — CyberArm, EvilTech, TimeKnife
+			-- Channels 2, 3, 4, 5 — TouchHitbox, CyberArm, EvilTech, TimeKnife
 			fireAuxiliaryCombatChannels(char, root, target, aimPos)
 
-			task.wait(0.055)
+			task.wait(0.05)
 		end
 
 		if not State.BossAura then
