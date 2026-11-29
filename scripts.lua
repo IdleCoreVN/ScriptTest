@@ -1,9 +1,3 @@
---[[
-	ZeroSnowHub (LocalScript)
-	Client controller for StarterPlayer.StarterPlayerScripts and DeltaX Mobile (single-file bundle).
-	Organized into 5 clean tabs: Farm, Research & Craft, Citadel Shop, Home, Settings.
-]]
-
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -21,14 +15,8 @@ end
 
 local UserInputService = game:GetService("UserInputService")
 
--- === MODULE: ZeroSnowUILib ===
-local ZeroSnowUI = (function()
---[[
-	ZeroSnowHub UI Framework
-	Native Luau UI Framework with Frosted Glacial Obsidian (ZeroSnow) aesthetic.
-	Designed for StarterPlayerScripts and DeltaX Mobile (zero HttpGet / loadstring dependencies).
-]]
 
+local ZeroSnowUI = (function()
 local Players = game:GetService("Players")
 local TextService = game:GetService("TextService")
 local TweenService = game:GetService("TweenService")
@@ -543,7 +531,6 @@ RK5CYII=
 
 local function decodeBase64Bytes(input: string): string
 	local cleaned = string.gsub(input, "[^A-Za-z0-9+/=]", "")
-	-- Prefer native executor base64 decoder if available (instant on mobile/PC executors)
 	local nativeB64 = resolveExecFnAny("base64_decode") or resolveExecFnAny("base64decode")
 	if type(nativeB64) ~= "function" then
 		local cryptTbl = getExecGlobal("crypt") or getExecGlobal("syn")
@@ -601,7 +588,6 @@ end
 
 local cachedCartoonPngBytes: string? = nil
 
--- Custom 128x128 RGBA ZeroSnowHub Rounded-Square Crystal Badge PNG
 local function buildCartoonSquarePngBytes(): string
 	if cachedCartoonPngBytes then
 		return cachedCartoonPngBytes
@@ -626,7 +612,6 @@ local function ensurePortalLogoAsset(forceRewrite: boolean?): string?
 	local df = resolveExecFnAny("delfile")
 	local gca = resolveExecFnAny("getcustomasset") or resolveExecFnAny("getsynasset")
 
-	-- Use versioned filename to bust Roblox getcustomasset/ContentProvider texture cache
 	local oldIconPath = "ZeroSnowHub/assets/cartoon_icon.png"
 	local iconPath = "ZeroSnowHub/assets/zerosnow_icon_v2.png"
 	if type(mf) == "function" then
@@ -640,7 +625,6 @@ local function ensurePortalLogoAsset(forceRewrite: boolean?): string?
 		end)
 	end
 
-	-- Remove legacy cached icon file if present
 	if type(df) == "function" and type(isfl) == "function" then
 		pcall(function()
 			if isfl(oldIconPath) then
@@ -685,7 +669,6 @@ function ZeroSnowUILib:EnsureIconAsset(forceRewrite: boolean?): string?
 	return ensurePortalLogoAsset(forceRewrite)
 end
 
--- Crisp Cartoon Rounded-Square vector emblem (renders cleanly in Studio & as fallback with bold cel-shaded outlines)
 local function buildZeroSnowVectorIcon(parent: Instance, sizePx: number?, _isCircle: boolean?): Frame
 	local px = sizePx or 46
 	local outerRadius = ((px >= 40) and (12) or (8))
@@ -716,7 +699,6 @@ local function buildZeroSnowVectorIcon(parent: Instance, sizePx: number?, _isCir
 	)
 	makeStroke(outerRing, Color3.fromRGB(10, 18, 32), ((px >= 40) and (2.4) or (1.6)), 0)
 
-	-- Inner rounded-square cel-shaded portal disc
 	local innerDisc = Instance.new("Frame")
 	innerDisc.Name = "InnerDisc"
 	innerDisc.Active = false
@@ -742,7 +724,6 @@ local function buildZeroSnowVectorIcon(parent: Instance, sizePx: number?, _isCir
 	)
 	makeStroke(innerDisc, Color3.fromRGB(10, 18, 32), ((px >= 40) and (2.0) or (1.4)), 0)
 
-	-- Toxic-green / cyan cartoon portal swirl square accent inside disc
 	local portalSwirl = Instance.new("Frame")
 	portalSwirl.Name = "CartoonSwirl"
 	portalSwirl.Active = false
@@ -766,7 +747,6 @@ local function buildZeroSnowVectorIcon(parent: Instance, sizePx: number?, _isCir
 	)
 	makeStroke(portalSwirl, Color3.fromRGB(10, 18, 32), ((px >= 40) and (1.6) or (1.1)), 0.1)
 
-	-- 6-pointed ZeroSnow cartoon frost crystal blades with bold dark-ink strokes
 	local barLen = math.max(12, math.floor(px * 0.64))
 	local barThick = math.max(3, math.round(px * 0.085))
 	for _, rot in ipairs({ 0, 60, 120 }) do
@@ -792,7 +772,6 @@ local function buildZeroSnowVectorIcon(parent: Instance, sizePx: number?, _isCir
 		)
 	end
 
-	-- Cross-crystal cartoon accent barbs (rotated 30, 90, 150 deg)
 	local subLen = math.max(8, math.floor(px * 0.38))
 	local subThick = math.max(2, math.round(px * 0.055))
 	for _, rot in ipairs({ 30, 90, 150 }) do
@@ -809,7 +788,6 @@ local function buildZeroSnowVectorIcon(parent: Instance, sizePx: number?, _isCir
 		makeStroke(sub, Color3.fromRGB(10, 18, 32), 1, 0.15)
 	end
 
-	-- Central cartoon diamond portal gem
 	local gemSize = math.max(7, math.round(px * 0.24))
 	local gem = Instance.new("Frame")
 	gem.Active = false
@@ -833,7 +811,6 @@ local function buildZeroSnowVectorIcon(parent: Instance, sizePx: number?, _isCir
 	coreDot.Parent = gem
 	makeCorner(coreDot, 2)
 
-	-- 2 cute cartoon comic specular highlight dots (#FFFFFF) in top-left corner
 	local shineBigSz = math.max(3, math.round(px * 0.11))
 	local shineBig = Instance.new("Frame")
 	shineBig.Name = "ComicShine1"
@@ -879,7 +856,6 @@ function ZeroSnowUILib:CreateWindow(config)
 
 	local guiParent = resolveGuiParent()
 
-	-- Remove older instance if re-executed (auto-destroy ZeroSnowHubGui + legacy GUIs)
 	for _, holder in ipairs({ guiParent, PlayerGui }) do
 		for _, oldName in ipairs({ "ZeroSnowHubGui", "OkaTHUBGui", "ZeroSnowMenuGui" }) do
 			local okFind, oldGui = pcall(function()
@@ -910,7 +886,6 @@ function ZeroSnowUILib:CreateWindow(config)
 	local isolationHidden = false
 	local syntheticClickBlockedUntil = 0
 
-	-- Keep ScreenGui Enabled even when other scripts (ResearchLab / AssemblyBench) batch-hide PlayerGui
 	track(screenGui:GetPropertyChangedSignal("Enabled"):Connect(function()
 		if not destroyed and not screenGui.Enabled then
 			task.defer(function()
@@ -921,7 +896,6 @@ function ZeroSnowUILib:CreateWindow(config)
 		end
 	end))
 
-	-- Notification stack (bottom-right)
 	local notifyContainer = Instance.new("Frame")
 	notifyContainer.Name = "Notifications"
 	notifyContainer.Active = false
@@ -938,7 +912,6 @@ function ZeroSnowUILib:CreateWindow(config)
 	notifyLayout.Padding = UDim.new(0, 8)
 	notifyLayout.Parent = notifyContainer
 
-	-- Main Window (Top-left anchored in offset px so minimize/scale/dropdowns never jump topbar)
 	local WINDOW_W = 644
 	local WINDOW_H = 460
 	local SIDEBAR_W = 160
@@ -1083,7 +1056,6 @@ function ZeroSnowUILib:CreateWindow(config)
 
 	local resolvedIconAsset = resolveZeroSnowIconAsset()
 
-	-- Topbar (Frosted glacial obsidian header with sheen & crest badge)
 	local topbar = Instance.new("Frame")
 	topbar.Name = "Topbar"
 	topbar.Active = true
@@ -1102,7 +1074,6 @@ function ZeroSnowUILib:CreateWindow(config)
 		18
 	)
 
-	-- Cover bottom rounded corners of topbar so it sits flush with body
 	local topbarMask = Instance.new("Frame")
 	topbarMask.Active = false
 	topbarMask.Size = UDim2.new(1, 0, 0, 12)
@@ -1112,7 +1083,6 @@ function ZeroSnowUILib:CreateWindow(config)
 	topbarMask.BorderSizePixel = 0
 	topbarMask.Parent = topbar
 
-	-- Top frost rim highlight (subtle static ice sheen)
 	local topFrostRim = Instance.new("Frame")
 	topFrostRim.Active = false
 	topFrostRim.Size = UDim2.new(1, -24, 0, 1)
@@ -1138,7 +1108,6 @@ function ZeroSnowUILib:CreateWindow(config)
 		})
 	)
 
-	-- Bottom glacial divider line
 	local topDivider = Instance.new("Frame")
 	topDivider.Active = false
 	topDivider.Size = UDim2.new(1, 0, 0, 1)
@@ -1157,7 +1126,6 @@ function ZeroSnowUILib:CreateWindow(config)
 		0
 	)
 
-	-- Brand Crest Badge in Topbar
 	local brandBadge = Instance.new("Frame")
 	brandBadge.Name = "BrandBadge"
 	brandBadge.Active = false
@@ -1252,7 +1220,6 @@ function ZeroSnowUILib:CreateWindow(config)
 	local minimizeBtn = makeHeaderBtn("−", 28, -46, THEME.AccentLight)
 	minimizeBtn.Name = "MinimizeBtn"
 
-	-- Floating Cartoon Rounded-Square ZeroSnow toggle button (cel-shaded square badge, clamped to screen bounds)
 	local togglePill = Instance.new("TextButton")
 	togglePill.Name = "TogglePill"
 	togglePill.Active = true
@@ -1358,7 +1325,6 @@ function ZeroSnowUILib:CreateWindow(config)
 		end))
 	end
 
-	-- Body container
 	local bodyFrame = Instance.new("Frame")
 	bodyFrame.Name = "Body"
 	bodyFrame.Active = false
@@ -1367,7 +1333,6 @@ function ZeroSnowUILib:CreateWindow(config)
 	bodyFrame.BackgroundTransparency = 1
 	bodyFrame.Parent = mainFrame
 
-	-- Left Sidebar (Frosted polar navy)
 	local sidebar = Instance.new("Frame")
 	sidebar.Name = "Sidebar"
 	sidebar.Active = false
@@ -1435,7 +1400,6 @@ function ZeroSnowUILib:CreateWindow(config)
 	tabLayout.Padding = UDim.new(0, 6)
 	tabLayout.Parent = tabList
 
-	-- Subtle bottom sidebar footer badge
 	local sideFooter = Instance.new("Frame")
 	sideFooter.Active = false
 	sideFooter.AnchorPoint = Vector2.new(0, 1)
@@ -1458,7 +1422,6 @@ function ZeroSnowUILib:CreateWindow(config)
 	sideFooterText.TextSize = 10
 	sideFooterText.Parent = sideFooter
 
-	-- Content Pages Holder
 	local pagesHolder = Instance.new("Frame")
 	pagesHolder.Name = "Pages"
 	pagesHolder.Active = false
@@ -1467,7 +1430,6 @@ function ZeroSnowUILib:CreateWindow(config)
 	pagesHolder.BackgroundTransparency = 1
 	pagesHolder.Parent = bodyFrame
 
-	-- Dragging logic for MainWindow (6px deadzone, UIScale compensation, header button exclusion, viewport clamp)
 	do
 		local dragInput: InputObject? = nil
 		local dragStart: Vector3 = Vector3.zero
@@ -1566,7 +1528,6 @@ function ZeroSnowUILib:CreateWindow(config)
 		end))
 	end
 
-	-- Tap vs Scroll Guard: blocks accidental clicks/selections while swiping or scrolling through menus
 	local function bindScrollSafeTap(btn: GuiButton, scrollers: { ScrollingFrame }?, onTap: () -> ())
 		if scrollers then
 			for _, sf in ipairs(scrollers) do
@@ -1665,7 +1626,6 @@ function ZeroSnowUILib:CreateWindow(config)
 	watchScroller(tabList)
 	local Window = {}
 
-	-- Drag + click logic for TogglePill
 	do
 		local pillInput: InputObject? = nil
 		local pillDragMoved = false
@@ -1748,7 +1708,6 @@ function ZeroSnowUILib:CreateWindow(config)
 		end))
 	end
 
-	-- Window methods
 
 	function Window:IsVisible(): boolean
 		return (not destroyed) and isVisible
@@ -1806,7 +1765,6 @@ function ZeroSnowUILib:CreateWindow(config)
 		return isolationHidden
 	end
 
-	-- Keeps the Menu visible even during ResearchLab minigames while guarding against synthetic clicks
 	function Window:SetIsolationHidden(hidden: boolean)
 		if destroyed then
 			return
@@ -2940,7 +2898,6 @@ function ZeroSnowUILib:CreateWindow(config)
 			titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
 			titleLbl.Parent = headerBtn
 
-			-- Frosted selection badge pill
 			local selBadge = Instance.new("Frame")
 			selBadge.Active = false
 			selBadge.AnchorPoint = Vector2.new(1, 0.5)
@@ -3062,7 +3019,6 @@ function ZeroSnowUILib:CreateWindow(config)
 			end
 			track(optLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncOptCanvas))
 
-			-- Keep outer page scroll smooth: pause outer scroll ONLY while pointer hovers inside open optScroll
 			local optHoverLocked = false
 			local function releaseOptHoverLock()
 				if optHoverLocked then
@@ -3486,15 +3442,7 @@ end
 return ZeroSnowUILib
 end)()
 
--- === MODULE: MaterialModule ===
 local Material = (function()
---[[
-	MaterialModule
-	Auto scan, ESP/guide beam visualization, and Instant Teleport + Anti-Hang Auto Loot for Materials in PortalG.
-	Uses CollectionService("ResourceNode"), GameData.Items, Biome attributes, and ProximityPrompt.
-	Includes Fly / Walk fallbacks, GroundGuard/PromptUI anti-lock guards, and self-healing recovery.
-	Compatible with Roblox Studio, DeltaX Mobile, and weak PC executors.
-]]
 
 local CollectionService = game:GetService("CollectionService")
 local HttpService = game:GetService("HttpService")
@@ -4164,7 +4112,6 @@ local function scanMatchingNodes(includeSkipped)
 		if itemId == "" then
 			continue
 		end
-		-- Early exit for non-matching node when specific item filters are active
 		local wantThis = isItemSelected(itemId)
 		if not wantThis and not includeSkipped then
 			continue
@@ -4189,8 +4136,6 @@ local function scanMatchingNodes(includeSkipped)
 			continue
 		end
 
-		-- When scanning for Auto Loot, ignore nodes outside current dimension bounds/altitude
-		-- and ignore close promptless nodes (already streamed, depleted or non-harvestable)
 		if not includeSkipped then
 			if not isPositionSafeForDimension(pos, allowSpace) then
 				continue
@@ -4373,7 +4318,6 @@ local function updateVisuals()
 	local root = getRootPart()
 	local originPos = if root then root.Position else Vector3.zero
 
-	-- Update scan summary
 	local topParts: { string } = {}
 	for k, c in pairs(countsByName) do
 		table.insert(topParts, ("%s x%d"):format(k, c))
@@ -4399,7 +4343,6 @@ local function updateVisuals()
 		)
 	end
 
-	-- Remove visuals for nodes no longer present in the scan list
 	local activeSet: { [Instance]: boolean } = {}
 	for _, info in ipairs(matches) do
 		activeSet[info.node] = true
@@ -4489,7 +4432,6 @@ local function updateVisuals()
 		end
 	end
 
-	-- If any Wild Lands ore (Magma/Frost/Quartz) is selected before any node streams in, guide toward the nearest selected Biome!
 	local biomeTargetPos: Vector3? = nil
 	local biomeColor: Color3? = nil
 	local biomeItemId, biomeKey, bPos, bDist = getBestBiomeForSelected(originPos)
@@ -4939,7 +4881,6 @@ local function moveTowardsTarget(targetPos: Vector3, stopDist: number, token: nu
 		return true
 	end
 
-	-- Try PathfindingService first when far away (>30 studs) with 1.5s hard timeout cap; fall back to direct MoveTo
 	local waypoints: { PathWaypoint }? = nil
 	if (root.Position - targetPos).Magnitude > 30 then
 		local path = PathfindingService:CreatePath({
@@ -5101,7 +5042,6 @@ local function teleportToLootNode(targetPos: Vector3, token: number, targetNode:
 		return false, "unsafe"
 	end
 
-	-- Fast path: if already well inside prompt range, no teleport wait needed
 	local maxAct = if targetPrompt then (targetPrompt.MaxActivationDistance or 10) else 10
 	local curDist = (targetPos - root.Position).Magnitude
 	if curDist <= math.max(5.0, math.min(maxAct - 1.5, 7.5)) then
@@ -5119,7 +5059,6 @@ local function teleportToLootNode(targetPos: Vector3, token: number, targetNode:
 		return true, "reached"
 	end
 
-	-- Non-blocking pre-stream burst for far jumps (>110 studs) with 0.35s timeout cap
 	if curDist > 110 then
 		safeRequestStreamAround(targetPos, 1.5, 0.35, function()
 			if destroyed or not config.AutoCollect or token ~= autoLoopToken then
@@ -5169,7 +5108,6 @@ local function teleportToLootNode(targetPos: Vector3, token: number, targetNode:
 		if char:GetAttribute("LocalLimp") then char:SetAttribute("LocalLimp", nil) end
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.AssemblyAngularVelocity = Vector3.zero
-		-- Keep root.Anchored = false during teleport so Roblox replicates Client->Server CFrame immediately
 		char:PivotTo(destCF)
 		root.Anchored = false
 		lootAnchoredSelf = false
@@ -5199,7 +5137,6 @@ local function teleportToLootNode(targetPos: Vector3, token: number, targetNode:
 		end
 	end)
 
-	-- Adaptive Client->Server replication + PromptShown settle (keeps velocity damped while unanchored)
 	if curDist > 14 then
 		local settleTime = if curDist > 60 then 0.26 elseif curDist > 28 then 0.20 else 0.14
 		local settleDeadline = os.clock() + settleTime
@@ -5260,7 +5197,6 @@ local function fireOrHoldPrompt(prompt: ProximityPrompt, shouldContinue: () -> b
 		return false
 	end
 
-	-- Clear any stuck prompt from previous interaction before starting
 	endActivePromptHold()
 
 	local triggered = false
@@ -5398,7 +5334,6 @@ local function fireOrHoldPrompt(prompt: ProximityPrompt, shouldContinue: () -> b
 			ensurePromptReachable()
 		end
 
-		-- Phase 1: Try instant executor trigger if supported (don't latch holdNeedsRealHold on a single lag spike)
 		local triedFirePrompt = false
 		if firePromptFn and (holdDur <= 0.05 or not holdNeedsRealHold) then
 			if shouldContinue() and prompt.Parent and prompt.Enabled and os.clock() < hardDeadline then
@@ -5425,7 +5360,6 @@ local function fireOrHoldPrompt(prompt: ProximityPrompt, shouldContinue: () -> b
 			end
 		end
 
-		-- Phase 2: Native InputHoldBegin -> HoldDuration -> InputHoldEnd (guarded by hardDeadline)
 		if not isPickedUp() and shouldContinue() and os.clock() < hardDeadline then
 			ensurePromptReachable()
 			activeHeldPrompt = prompt
@@ -5453,7 +5387,6 @@ local function fireOrHoldPrompt(prompt: ProximityPrompt, shouldContinue: () -> b
 				task.wait(0.03)
 			end
 
-			-- Fast 1-tick retry for instant prompts if first InputHoldBegin happened on frame transition
 			if not isPickedUp() and holdDur <= 0.05 and shouldContinue() and prompt.Parent and prompt.Enabled and os.clock() + 0.16 < hardDeadline then
 				task.wait(0.03)
 				ensurePromptReachable()
@@ -5469,7 +5402,6 @@ local function fireOrHoldPrompt(prompt: ProximityPrompt, shouldContinue: () -> b
 			end
 		end
 
-		-- Phase 3 fallback: if native hold did not pick up and firePromptFn was skipped earlier, try it once
 		if not isPickedUp() and not triedFirePrompt and firePromptFn and shouldContinue() and prompt.Parent and prompt.Enabled and os.clock() < hardDeadline then
 			ensurePromptReachable()
 			pcall(firePromptFn, prompt)
@@ -5539,7 +5471,7 @@ local function confirmResourceLooted(targetInfo, beforeBag: number): boolean
 	if hasLootEvidence() then
 		return true
 	end
-	-- Wait briefly (up to 0.26s) for Server replication of Destroy/Enabled=false/Bag after Triggered
+
 	local deadline = os.clock() + 0.26
 	while os.clock() < deadline do
 		lastLoopHeartbeat = os.clock()
@@ -5559,7 +5491,6 @@ local function triggerPromptSafe(targetInfo, token: number): boolean
 		return (not destroyed) and config.AutoCollect and (token == autoLoopToken)
 	end
 
-	-- Re-resolve prompt cleanly if node just streamed in on arrival
 	local prompt = targetInfo.prompt
 	if (not prompt or not prompt.Parent) and targetInfo.node and targetInfo.node.Parent then
 		local resolveDeadline = os.clock() + 0.25
@@ -5582,7 +5513,6 @@ local function triggerPromptSafe(targetInfo, token: number): boolean
 
 	local beforeBag = if targetInfo.itemId and targetInfo.itemId ~= "" then getBagCountForItem(targetInfo.itemId) else 0
 
-	-- In Fly modes maintain hover stability during HoldDuration
 	local hoverConn: RBXScriptConnection? = nil
 	if config.MoveMode ~= "Walk" and config.MoveMode ~= "Teleport" then
 		local maxAct = prompt.MaxActivationDistance or 10
@@ -5625,7 +5555,6 @@ local function triggerPromptSafe(targetInfo, token: number): boolean
 				break
 			end
 			if attempt > 1 then
-				-- On retry, step closer if character drifted or stood near the edge of server prompt radius
 				local cNow = LocalPlayer.Character
 				local rNow = getRootPart()
 				if cNow and rNow and targetInfo.pos then
@@ -5640,7 +5569,6 @@ local function triggerPromptSafe(targetInfo, token: number): boolean
 						end)
 					end
 				end
-				-- Wait briefly in-place so delayed ServerHRP replication finishes before retry
 				local waitEnd = os.clock() + 0.18
 				while os.clock() < waitEnd and stillActive() and prompt.Parent and prompt.Enabled do
 					lastLoopHeartbeat = os.clock()
@@ -5885,7 +5813,6 @@ local function getWorldTargetFromId(rawId: string): { kind: string, dimId: strin
 		}
 	end
 
-	-- Check if any planet maps to this dimension ID (e.g., PurgePlanet -> Ex01, Worldender -> Ex03)
 	if gd and type(gd.Planets) == "table" then
 		for _, p in ipairs(gd.Planets) do
 			if type(p) == "table" and tostring(p.dim or "") == cleanId and p.id then
@@ -6066,7 +5993,6 @@ local function crossPortalInstance(portalModel: Model, side: string, targetDimId
 		return fallbackY
 	end
 
-	-- Compute front staging point (rel.Z = -5.5, aligned vertically inside the portal disc)
 	local look0 = cfAttr.LookVector
 	local isFloorPortal0 = math.abs(look0.Y) > 0.7
 	local flatOut0 = Vector3.new(look0.X, 0, look0.Z)
@@ -6076,15 +6002,12 @@ local function crossPortalInstance(portalModel: Model, side: string, targetDimId
 	local stagingPos0 = Vector3.new(cfAttr.Position.X, standY0, cfAttr.Position.Z) + outDir0 * 5.5
 	local initRel = cfAttr:PointToObjectSpace(root.Position)
 
-	-- If character is far (>18m), behind the portal plane (initRel.Z > 0.2), or vertically out of disc alignment,
-	-- position at the front approach spot (5.5m in front of the portal) before walking through on foot
 	if (root.Position - cfAttr.Position).Magnitude > 18 or math.abs(initRel.Y) > 2.4 or initRel.Z > 0.2 then
 		char:PivotTo(CFrame.lookAt(stagingPos0, Vector3.new(cfAttr.Position.X, standY0, cfAttr.Position.Z)))
 		root.AssemblyLinearVelocity = Vector3.zero
 		task.wait(0.08)
 	end
 
-	-- Walk-Through Loop: walk on foot from front of portal (rel.Z < 0) straight through the portal center (rel.Z > 0.05)
 	local waitDeadline = os.clock() + 10.5
 	local walkPhase = "enter" -- "stage_front" | "enter"
 	local phaseSwitchClock = os.clock()
@@ -6122,7 +6045,6 @@ local function crossPortalInstance(portalModel: Model, side: string, targetDimId
 			break
 		end
 
-		-- If a "pending" portal finished loading and was replaced by a linked portal at the same position, switch to it seamlessly
 		if portalsFolder and (not activePortal or not activePortal.Parent or activePortal:GetAttribute("Kind") == "pending") then
 			for _, child in ipairs(portalsFolder:GetChildren()) do
 				if child:IsA("Model") and not child:GetAttribute("Closing") then
@@ -6148,7 +6070,6 @@ local function crossPortalInstance(portalModel: Model, side: string, targetDimId
 			cfAttr = curCF
 		end
 
-		-- If PortalTravel's holdIn() anchored root while waiting for the other side to load, wait cleanly without fighting it
 		if root.Anchored then
 			lastCollectMsg = ("Portal loading %s..."):format(tostring(targetDimId or "destination"))
 			task.wait(0.08)
@@ -6170,10 +6091,6 @@ local function crossPortalInstance(portalModel: Model, side: string, targetDimId
 		)
 		local rel = cfAttr:PointToObjectSpace(root.Position)
 
-		-- In PortalTravel.lua:
-		--   rel.Z < 0 is in front of the portal (+LookVector side)
-		--   rel.Z > 0.05 is through the portal plane (-LookVector side)
-		--   math.sqrt(rel.X^2 + rel.Y^2) < size/2 - 0.3 (~3.95 studs) is required to trigger traverse()
 		if walkPhase == "enter" and rel.Z > 2.2 then
 			walkPhase = "stage_front"
 			phaseSwitchClock = os.clock()
@@ -6188,7 +6105,6 @@ local function crossPortalInstance(portalModel: Model, side: string, targetDimId
 		elseif walkPhase == "stage_front" then
 			goalPos = Vector3.new(cfAttr.Position.X, portalWalkY, cfAttr.Position.Z) + outDir * 5.5
 		else
-			-- Walk straight through the center of the portal onto the -LookVector side (rel.Z = +2.8)
 			goalPos = Vector3.new(cfAttr.Position.X, portalWalkY, cfAttr.Position.Z) + inDir * 2.8
 		end
 
@@ -6196,7 +6112,6 @@ local function crossPortalInstance(portalModel: Model, side: string, targetDimId
 		local walkDir = if flatDelta.Magnitude > 0.12 then flatDelta.Unit else inDir
 		local faceDir = if walkPhase == "stage_front" then walkDir else inDir
 
-		-- Keep vertical height within the portal disc if ground drops away
 		local nextY = if not isFloorPortal0 and math.abs(root.Position.Y - portalWalkY) > 2.0 then portalWalkY else root.Position.Y
 		local nextPos = Vector3.new(root.Position.X, nextY, root.Position.Z)
 
@@ -6216,7 +6131,6 @@ local function crossPortalInstance(portalModel: Model, side: string, targetDimId
 			root.AssemblyLinearVelocity = Vector3.new(walkDir.X * walkSpeed, vy, walkDir.Z * walkSpeed)
 		end
 
-		-- Fallback server cross notification if client physics crossed the plane on laggy executor
 		if not sentFallbackCross and os.clock() > waitDeadline - 3.0 and pc and pc:IsA("RemoteEvent") and activePortal and activePortal.Parent then
 			if math.abs(rel.Z) < 2.6 and math.sqrt(rel.X * rel.X + rel.Y * rel.Y) < 4.5 then
 				sentFallbackCross = true
@@ -6291,10 +6205,8 @@ local function resolvePortalWalkDirection(root: BasePart, char: Model): (Vector3
 		local origin = root.Position + Vector3.new(0, 1.5, 0)
 		local wallHit = workspace:Raycast(origin, dir * 22, sharedFloorParams)
 		if wallHit and wallHit.Instance and math.abs(wallHit.Normal.Y) < 0.45 and wallHit.Distance >= 6.5 then
-			-- Found a clean vertical wall 6.5..22m ahead with walkable space in front of it
 			return dir, wallHit.Position
 		end
-		-- Check if ground 10m ahead is solid for an open-air vertical portal
 		local groundProbe = root.Position + dir * 10 + Vector3.new(0, 6, 0)
 		local groundHit = workspace:Raycast(groundProbe, Vector3.new(0, -20, 0), sharedFloorParams)
 		if (not wallHit or wallHit.Distance >= 12) and groundHit and groundHit.Instance and groundHit.Normal.Y >= 0.5 then
@@ -6320,7 +6232,6 @@ local function tryPortalGunToTarget(req: any): (boolean, string)
 		return false, "Froopyland requires Magic Chalk door on Earth"
 	end
 
-	-- 1) Reuse any active portal in workspace pointing to req.dimId (walking through it!)
 	if req.dimId then
 		local exPortal, exSide = findOpenPortalTo(req.dimId)
 		if exPortal and exSide then
@@ -6331,7 +6242,6 @@ local function tryPortalGunToTarget(req: any): (boolean, string)
 		end
 	end
 
-	-- 2) Equip owned PortalGun / GoldenPortalGun & shoot an upright vertical portal ahead
 	local pgTool, pgErr = findOwnedPortalGun(req.needGolden == true)
 	if not pgTool then
 		return false, pgErr
@@ -6376,7 +6286,6 @@ local function tryPortalGunToTarget(req: any): (boolean, string)
 		end
 	end
 
-	-- Aim horizontally along walkable ground (or at a wall 6.5..22m ahead) so PortalPlacement spawns an upright vertical portal
 	releaseLootPhysics()
 	local flatFwd, aimSpot = resolvePortalWalkDirection(root, char)
 
@@ -6645,7 +6554,6 @@ local function bypassViaPlanetTravel(planetId: string, labelName: string): (bool
 
 	local okEnter, destPos, auxInfo = safeInvokeServer(pt, 1.8, "enter", planetId)
 
-	-- If server requires Orbit state first, leave current gravity well briefly then enter target planet
 	if (not okEnter or typeof(destPos) ~= "Vector3") and LocalPlayer:GetAttribute("InOrbit") ~= true then
 		safeInvokeServer(pt, 1.2, "leave")
 		task.wait(0.15)
@@ -6722,7 +6630,6 @@ local function travelToWorldForMaterial(req: any): (boolean, string)
 			end
 			return false, msgB
 		else
-			-- SmartAuto: Instant PlanetTravel bypass first (no Golden gun / Cruiser flight needed), fallback Portal Gun -> Coordinate Warp
 			local okB, msgB = bypassViaPlanetTravel(req.planetId, req.displayName)
 			if okB then
 				return true, msgB
@@ -6846,7 +6753,6 @@ local function startAutoLootWorker(myToken: number)
 			local stepWait = 0.05
 
 			local stepOk, stepErr = pcall(function()
-				-- Yield cleanly if Force Home / Quick Interact teleport is currently in progress (auto-clears stale >16s lock)
 				if isTeleportLockActive() then
 					releaseLootPhysics()
 					lastCollectMsg = "Paused for Teleport..."
@@ -6855,10 +6761,8 @@ local function startAutoLootWorker(myToken: number)
 					return
 				end
 
-				-- Ensure ProximityPromptService was not left disabled by an external UI/script
 				ensurePromptsServiceReady()
 
-				-- Reset skip/cache cleanly if player dimension changed
 				local curDimNow = LocalPlayer:GetAttribute("CurrentDimension")
 				if curDimNow ~= loopDim then
 					loopDim = curDimNow
