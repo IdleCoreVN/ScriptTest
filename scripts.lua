@@ -543,6 +543,27 @@ RK5CYII=
 
 local function decodeBase64Bytes(input: string): string
 	local cleaned = string.gsub(input, "[^A-Za-z0-9+/=]", "")
+	-- Prefer native executor base64 decoder if available (instant on mobile/PC executors)
+	local nativeB64 = resolveExecFnAny("base64_decode") or resolveExecFnAny("base64decode")
+	if type(nativeB64) ~= "function" then
+		local cryptTbl = getExecGlobal("crypt") or getExecGlobal("syn")
+		if type(cryptTbl) == "table" then
+			if type(cryptTbl.base64decode) == "function" then
+				nativeB64 = cryptTbl.base64decode
+			elseif type(cryptTbl.base64_decode) == "function" then
+				nativeB64 = cryptTbl.base64_decode
+			elseif type(cryptTbl.base64) == "table" and type(cryptTbl.base64.decode) == "function" then
+				nativeB64 = cryptTbl.base64.decode
+			end
+		end
+	end
+	if type(nativeB64) == "function" then
+		local okDec, decoded = pcall(nativeB64, cleaned)
+		if okDec and type(decoded) == "string" and #decoded > 8 and string.sub(decoded, 1, 4) == "\137PNG" then
+			return decoded
+		end
+	end
+
 	local lookup: { [number]: number } = {}
 	local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 	for i = 1, 64 do
@@ -602,9 +623,12 @@ local function ensurePortalLogoAsset(forceRewrite: boolean?): string?
 	local isfl = resolveExecFnAny("isfile")
 	local rf = resolveExecFnAny("readfile")
 	local wf = resolveExecFnAny("writefile")
+	local df = resolveExecFnAny("delfile")
 	local gca = resolveExecFnAny("getcustomasset") or resolveExecFnAny("getsynasset")
 
-	local iconPath = "ZeroSnowHub/assets/cartoon_icon.png"
+	-- Use versioned filename to bust Roblox getcustomasset/ContentProvider texture cache
+	local oldIconPath = "ZeroSnowHub/assets/cartoon_icon.png"
+	local iconPath = "ZeroSnowHub/assets/zerosnow_icon_v2.png"
 	if type(mf) == "function" then
 		pcall(function()
 			if type(isf) ~= "function" or not isf("ZeroSnowHub") then
@@ -612,6 +636,15 @@ local function ensurePortalLogoAsset(forceRewrite: boolean?): string?
 			end
 			if type(isf) ~= "function" or not isf("ZeroSnowHub/assets") then
 				mf("ZeroSnowHub/assets")
+			end
+		end)
+	end
+
+	-- Remove legacy cached icon file if present
+	if type(df) == "function" and type(isfl) == "function" then
+		pcall(function()
+			if isfl(oldIconPath) then
+				df(oldIconPath)
 			end
 		end)
 	end
@@ -18917,7 +18950,7 @@ do
 
 	Tab:CreateParagraph({
 		Title = "Executor Workspace Folder",
-		Content = "Folder: ZeroSnowHub (contains assets/cartoon_icon.png, ActiveFeatures.json, README_STATUS.txt, EnabledFeatures/*.ON.txt).\nDelete the ZeroSnowHub folder at any time to automatically reset all features to default.",
+		Content = "Folder: ZeroSnowHub (contains assets/zerosnow_icon_v2.png, ActiveFeatures.json, README_STATUS.txt, EnabledFeatures/*.ON.txt).\nDelete the ZeroSnowHub folder at any time to automatically reset all features to default.",
 		AccentColor = COLOR_INFO,
 	})
 
