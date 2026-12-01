@@ -1,243 +1,8 @@
 --[[
-	ZeroSnowHub client and Boss Laser PvE server
+	ZeroSnowHub (LocalScript)
 	Client controller for StarterPlayer.StarterPlayerScripts and DeltaX Mobile (single-file bundle).
 	Organized into 5 clean tabs: Farm, Research & Craft, Citadel Shop, Home, Settings.
 ]]
-
--- Install this file as a Script in ServerScriptService to host the PvE weapon.
--- The same file can also be used as a LocalScript for the hub's equipment button.
-if game:GetService("RunService"):IsServer() then
-	local serverScripts = game:GetService("ServerScriptService")
-	local installed = serverScripts:FindFirstChild("BossGunService")
-	if installed and installed ~= script and installed:IsA("Script") and installed.Enabled then
-		return -- The Studio place already runs the authoritative service.
-	end
-	if serverScripts:GetAttribute("PortalGeniusBossLaserRunning") then
-		return
-	end
-
-	local starterPack = game:GetService("StarterPack")
-	if not starterPack:FindFirstChild("Boss Laser") then
-		-- The joint pivots at the grip. The barrel and muzzle share its forward axis.
-		local gun = Instance.new("Tool")
-		gun.Name = "Boss Laser"
-		gun.CanBeDropped = false
-		gun.ToolTip = "Equipping this gun automatically targets visible bosses."
-		gun:AddTag("PvEBossGun")
-
-		local function makePart(name, size, frame, color, material)
-			local part = Instance.new("Part")
-			part.Name, part.Size, part.CFrame = name, size, frame
-			part.Color, part.Material = color, material
-			part.Massless = true
-			part.CanCollide, part.CanTouch, part.CanQuery = false, false, false
-			part.Parent = gun
-			return part
-		end
-
-		local grip = makePart("Handle", Vector3.new(0.35, 0.85, 0.45), CFrame.identity,
-			Color3.fromRGB(40, 47, 58), Enum.Material.Metal)
-		local barrel = makePart("Barrel", Vector3.new(0.55, 0.48, 1.9), CFrame.new(0, 0.52, -0.6),
-			Color3.fromRGB(65, 121, 141), Enum.Material.Metal)
-		local joint = Instance.new("Weld")
-		joint.Name = "BarrelAim"
-		joint.Part0, joint.Part1 = grip, barrel
-		joint.C0 = grip.CFrame:ToObjectSpace(barrel.CFrame)
-		joint.Parent = grip
-		local muzzle = Instance.new("Attachment")
-		muzzle.Name = "Muzzle"
-		muzzle.Position = Vector3.new(0, 0, -barrel.Size.Z / 2)
-		muzzle.Parent = barrel
-		gun.Parent = starterPack
-
-		-- A late Studio start can happen after existing players received StarterPack.
-		for _, player in game:GetService("Players"):GetPlayers() do
-			local bag = player:FindFirstChildOfClass("Backpack")
-			if bag and player.Character and not bag:FindFirstChild(gun.Name) and not player.Character:FindFirstChild(gun.Name) then
-				gun:Clone().Parent = bag
-			end
-		end
-	end
-	serverScripts:SetAttribute("PortalGeniusBossLaserRunning", true)
-	script.Destroying:Connect(function()
-		serverScripts:SetAttribute("PortalGeniusBossLaserRunning", nil)
-	end)
-
-	-- Server-owned PvE targeting. Guns use PvEBossGun, NPCs use PvEBoss, Boss or IsBoss.
-	local Players = game:GetService("Players")
-	local Debris = game:GetService("Debris")
-
-	local RANGE = 120
-	local INTERVAL = 0.4
-	local DAMAGE = 10
-	local humanoids = {}
-	local activeGuns = {}
-	local nextShot = {}
-
-	local function track(instance)
-		if not instance:IsA("Humanoid") or humanoids[instance] then
-			return
-		end
-		humanoids[instance] = true
-		local model = instance.Parent
-		if model and model:HasTag("PvEPracticeBoss") then
-			local fresh = model:Clone()
-			local home = model.Parent
-			instance.Died:Once(function()
-				task.delay(3, function()
-					if model.Parent == home and home:IsDescendantOf(workspace) then
-						model:Destroy()
-						fresh.Parent = home
-					else
-						fresh:Destroy()
-					end
-				end)
-			end)
-		end
-	end
-
-	workspace.DescendantAdded:Connect(track)
-	workspace.DescendantRemoving:Connect(function(instance)
-		humanoids[instance] = nil
-	end)
-	for _, instance in workspace:GetDescendants() do
-		track(instance)
-	end
-
-	local function isBoss(model)
-		return model:HasTag("PvEBoss") or model:HasTag("Boss")
-			or model:GetAttribute("IsBoss") == true or model:GetAttribute("Boss") == true
-	end
-
-	local function firstHitIsHead(origin, head, params)
-		local delta = head.Position - origin
-		if delta.Magnitude < 0.01 then
-			return false
-		end
-		local hit = workspace:Raycast(origin, delta, params)
-		return hit and hit.Instance == head
-	end
-
-	local function visibleBoss(character, eye, pivot, muzzleDistance, params)
-		local bestDistance = RANGE
-		local bestHumanoid, bestHead
-		for humanoid in humanoids do
-			local model = humanoid.Parent
-			if humanoid.Health <= 0 or not model or not model:IsA("Model") or not isBoss(model) then
-				continue
-			end
-			if model == character or Players:GetPlayerFromCharacter(model) then
-				continue
-			end
-			local head = model:FindFirstChild("Head")
-			if not head or not head:IsA("BasePart") then
-				continue
-			end
-			local distance = (head.Position - pivot).Magnitude
-			if distance > bestDistance or distance <= muzzleDistance + 0.1 then
-				continue
-			end
-			if firstHitIsHead(eye, head, params) and firstHitIsHead(pivot, head, params) then
-				bestDistance, bestHumanoid, bestHead = distance, humanoid, head
-			end
-		end
-		return bestHumanoid, bestHead
-	end
-
-	local function resetBarrel(tool)
-		local handle = tool:FindFirstChild("Handle")
-		local joint = handle and handle:FindFirstChild("BarrelAim")
-		if joint and joint:IsA("Weld") then
-			joint.C0 = CFrame.new(joint.C0.Position)
-		end
-	end
-
-	local function tracer(startPos, endPos)
-		local distance = (endPos - startPos).Magnitude
-		if distance < 0.05 then
-			return
-		end
-		local beam = Instance.new("Part")
-		beam.Name = "BossLaserTrace"
-		beam.Anchored = true
-		beam.CanCollide, beam.CanTouch, beam.CanQuery = false, false, false
-		beam.CastShadow = false
-		beam.Material = Enum.Material.Neon
-		beam.Color = Color3.fromRGB(104, 223, 255)
-		beam.Size = Vector3.new(0.07, 0.07, distance)
-		beam.CFrame = CFrame.lookAt((startPos + endPos) / 2, endPos)
-		beam.Parent = workspace
-		Debris:AddItem(beam, 0.08)
-	end
-
-	local function update(player, now)
-		local character = player.Character
-		local owner = character and character:FindFirstChildOfClass("Humanoid")
-		local gun = owner and owner.Health > 0 and character:FindFirstChildOfClass("Tool") or nil
-		if gun and not gun:HasTag("PvEBossGun") then
-			gun = nil
-		end
-		if activeGuns[player] ~= gun then
-			if activeGuns[player] then
-				resetBarrel(activeGuns[player])
-			end
-			activeGuns[player] = gun
-		end
-		if not gun then
-			return
-		end
-
-		local eye = character:FindFirstChild("Head")
-		local handle = gun:FindFirstChild("Handle")
-		local barrel = gun:FindFirstChild("Barrel")
-		local joint = handle and handle:FindFirstChild("BarrelAim")
-		local muzzle = barrel and barrel:FindFirstChild("Muzzle")
-		if not eye or not handle or not joint or not muzzle or (handle.Position - eye.Position).Magnitude > 8 then
-			return
-		end
-
-		local pivot = handle.CFrame:PointToWorldSpace(joint.C0.Position)
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = {character}
-		if workspace:Raycast(eye.Position, pivot - eye.Position, params) then
-			resetBarrel(gun)
-			return
-		end
-		local target, head = visibleBoss(character, eye.Position, pivot, muzzle.Position.Magnitude, params)
-		if not head then
-			resetBarrel(gun)
-			return
-		end
-
-		local aim = CFrame.lookAt(pivot, head.Position)
-		joint.C0 = CFrame.new(joint.C0.Position) * handle.CFrame.Rotation:ToObjectSpace(aim.Rotation)
-		if now < (nextShot[player] or 0) then
-			return
-		end
-		local origin = aim:PointToWorldSpace(muzzle.Position)
-		local hit = workspace:Raycast(origin, head.Position - origin, params)
-		if hit and hit.Instance == head then
-			nextShot[player] = now + INTERVAL
-			target:TakeDamage(DAMAGE)
-			tracer(origin, hit.Position)
-		end
-	end
-
-	Players.PlayerRemoving:Connect(function(player)
-		activeGuns[player] = nil
-		nextShot[player] = nil
-	end)
-
-	while true do
-		local now = os.clock()
-		for _, player in Players:GetPlayers() do
-			update(player, now)
-		end
-		task.wait(0.1)
-	end
-	return
-end
 
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -14820,14 +14585,31 @@ local mobConfig = {
 	MobEsp = false,
 	AutoPickupDrops = true,
 	NoOverheat = false,
+	AutoNoOverheat = false,
+	ShotMultiplier = 1,
+	BossAura = false,
+	BossAuraRange = 85,
+	LastAuraTargetName = "None",
 	Dodging = false,
 }
 local State = mobConfig
 
+local _burstRunning = false
+local isBurstingShot = false
+local bossAuraToken = 0
 local ArmAimRemote = ReplicatedStorage:FindFirstChild("ArmAim")
+local CyberArmRemote = ReplicatedStorage:FindFirstChild("CyberArm")
+local EvilTechRemote = ReplicatedStorage:FindFirstChild("EvilTech")
+local TimeKnifeRemote = ReplicatedStorage:FindFirstChild("TimeKnife")
 local lastServerArmAimAt = 0
-local heatToolConns: { RBXScriptConnection } = {}
-local heatCharConn: RBXScriptConnection? = nil
+local lastArmToggleAt = 0
+local lastArmStrikeAt = 0
+local lastArmSlamAt = 0
+local lastEvilHackAt = 0
+local lastEvilBlastAt = 0
+local lastTimeKnifeAt = 0
+local burstToolConns: { RBXScriptConnection } = {}
+local burstCharConn: RBXScriptConnection? = nil
 
 local missionConfig = {
 	AutoEnabled = false,
@@ -14911,6 +14693,7 @@ local lastItemClock: { [string]: number } = {}
 local lastEscapeClock = 0
 
 local aimAcc = 0
+local lastSwingClock = 0
 local lastArmStrikeClock = 0
 local lastArmAimClock = 0
 local lastAimClickClock = 0
@@ -15679,6 +15462,8 @@ end
 
 local function clearLockedAimState()
 	State.LockedAimPos = nil
+	State.LockedTargetModel = nil
+	State.LockedTargetRoot = nil
 	local char = LocalPlayer.Character
 	if char then
 		pcall(function()
@@ -15695,14 +15480,16 @@ local function uninstallAimHook()
 	pcall(function()
 		LocalPlayer:SetAttribute("AimCenter", nil)
 	end)
-	if ourAimLockFn and rawget(_G, "PG_AimLock") == ourAimLockFn then
-		rawset(_G, "PG_AimLock", savedPrevAimLock)
-	elseif typeof(rawget(_G, "PG_AimLock")) == "Vector3" then
-		_G.PG_AimLock = nil
-		rawset(_G, "PG_AimLock", nil)
+	if not State.BossAura and (State.ShotMultiplier or 1) <= 1 then
+		if ourAimLockFn and rawget(_G, "PG_AimLock") == ourAimLockFn then
+			rawset(_G, "PG_AimLock", savedPrevAimLock)
+		elseif typeof(rawget(_G, "PG_AimLock")) == "Vector3" then
+			_G.PG_AimLock = nil
+			rawset(_G, "PG_AimLock", nil)
+		end
+		ourAimLockFn = nil
+		savedPrevAimLock = nil
 	end
-	ourAimLockFn = nil
-	savedPrevAimLock = nil
 end
 
 local function installAimHook()
@@ -16185,6 +15972,82 @@ local function resetGunHeatAndLocks(tool: Tool?)
 	clearWeaponHeat(LocalPlayer.Character, tool)
 end
 
+local function equipBestWeapon(preferMode: string?): Tool?
+	local char, hum = getCharParts()
+	if not char or not hum or hum.Health <= 0 then
+		return nil
+	end
+	local held = char:FindFirstChildOfClass("Tool")
+	if held and not isPortalGunTool(held) and (RANGED_TOOLS[held.Name] ~= nil or MELEE_TOOLS[held.Name] ~= nil) then
+		return held
+	end
+	local preferMelee = (preferMode == "melee")
+	local bestWeapon = pickBestWeaponTool(preferMelee)
+	if not bestWeapon and preferMelee then
+		bestWeapon = pickBestWeaponTool(false)
+	end
+	if bestWeapon then
+		if held ~= bestWeapon then
+			pcall(function()
+				hum:EquipTool(bestWeapon)
+			end)
+		end
+		return bestWeapon
+	end
+	if held and not isPortalGunTool(held) then
+		return held
+	end
+	return nil
+end
+
+local function getTargetAimPosition(target: any, pulseIdx: number?): Vector3
+	if target and target.model and target.model.Parent then
+		local torso = target.model:FindFirstChild("UpperTorso") or target.model:FindFirstChild("Torso") or target.model:FindFirstChild("HumanoidRootPart")
+		local head = target.model:FindFirstChild("Head")
+		-- Alternate between center-of-mass (Torso/HRP) and Head so bobbing animations never cause misses
+		if (pulseIdx or 1) % 2 == 1 then
+			if torso and torso:IsA("BasePart") then
+				return torso.Position
+			end
+			if target.root and target.root.Parent then
+				return target.root.Position
+			end
+		end
+		if head and head:IsA("BasePart") then
+			return head.Position
+		end
+		if torso and torso:IsA("BasePart") then
+			return torso.Position
+		end
+		local aimPart = getMobAimPart(target.model, target.root)
+		if aimPart then
+			return aimPart.Position
+		end
+	end
+	if target and target.root and target.root.Parent then
+		return target.root.Position
+	end
+	return (target and target.pos) or Vector3.zero
+end
+
+local function getBestBossOrMobTarget(maxRange: number?, bossMaxRange: number?): any
+	local stdLimit = maxRange or State.BossAuraRange or 85
+	local bossLimit = bossMaxRange or math.max(stdLimit, 130)
+	local list = scanMobs(nil, bossLimit, false, false)
+	for _, entry in ipairs(list) do
+		if entry.isBoss then
+			if entry.dist <= bossLimit then
+				entry.pos = entry.root.Position
+				return entry
+			end
+		elseif entry.dist <= stdLimit then
+			entry.pos = entry.root.Position
+			return entry
+		end
+	end
+	return nil
+end
+
 syncServerAimToPosition = function(aimPos: Vector3, faceTarget: boolean?)
 	State.LockedAimPos = aimPos
 	installAimHook()
@@ -16227,22 +16090,509 @@ syncServerAimToPosition = function(aimPos: Vector3, faceTarget: boolean?)
 	end
 end
 
-local function disconnectHeatHooks()
-	for _, connection in ipairs(heatToolConns) do
-		connection:Disconnect()
+local COMBAT_FIRE_REMOTES: { [string]: boolean } = {
+	WeaponFire = true,
+	LaserGunFire = true,
+	FreezeGunEvent = true,
+	LaserCut = true,
+	TimeKnife = true,
+	CruiserFire = true,
+}
+
+local function retargetWeaponRemoteArgs(
+	remName: string,
+	rawArgs: { any },
+	aimPos: Vector3,
+	targetModel: Model?,
+	targetRoot: BasePart?,
+	playerRoot: BasePart?
+): { any }
+	local out = table.clone(rawArgs)
+	local originPos = (playerRoot and (playerRoot.Position + Vector3.new(0, 1.4, 0))) or aimPos
+	local delta = aimPos - originPos
+	local unitDir = (delta.Magnitude > 0.05) and delta.Unit or Vector3.new(0, 0, -1)
+
+	if remName == "CyberArm" then
+		local act = out[1]
+		if act == "strike" or act == "slam" or act == "aim" or act == "grab" then
+			out[2] = aimPos
+		end
+		return out
+	elseif remName == "EvilTech" then
+		local act = out[1]
+		if act == "hack" and targetModel then
+			out[2] = targetModel
+		elseif act == "blast" or act == "blastAim" then
+			out[2] = unitDir
+		end
+		return out
 	end
-	table.clear(heatToolConns)
-	if heatCharConn then
-		heatCharConn:Disconnect()
-		heatCharConn = nil
+
+	local vectorCount = 0
+	for i = 1, #out do
+		if typeof(out[i]) == "Vector3" then
+			vectorCount += 1
+		end
+	end
+
+	local seenVec = 0
+	for i = 1, #out do
+		local v = out[i]
+		local tv = typeof(v)
+		if tv == "Vector3" then
+			seenVec += 1
+			local mag = v.Magnitude
+			local distFromPlayer = playerRoot and (v - playerRoot.Position).Magnitude or 999
+			if vectorCount >= 2 and seenVec == 1 and distFromPlayer <= 6.5 then
+				-- 1st Vector3 near character is Muzzle/Origin position -> refresh to current shoulder/muzzle
+				out[i] = originPos
+			elseif mag >= 0.92 and mag <= 1.08 and distFromPlayer > 6.5 then
+				-- Unit direction vector
+				out[i] = unitDir
+			else
+				-- Target / Hit world position
+				out[i] = aimPos
+			end
+		elseif tv == "CFrame" then
+			local distFromPlayer = playerRoot and (v.Position - playerRoot.Position).Magnitude or 999
+			if distFromPlayer <= 6.5 then
+				out[i] = CFrame.lookAt(originPos, aimPos)
+			else
+				out[i] = CFrame.lookAt(aimPos, aimPos + unitDir)
+			end
+		elseif tv == "Instance" then
+			if v:IsA("BasePart") and targetRoot and (not LocalPlayer.Character or not v:IsDescendantOf(LocalPlayer.Character)) then
+				out[i] = targetRoot
+			elseif v:IsA("Model") and targetModel and v ~= LocalPlayer.Character then
+				out[i] = targetModel
+			end
+		end
+	end
+
+	if #out == 0 then
+		out[1] = aimPos
+	end
+	return out
+end
+
+-- 1 Beam Shot = Multi-Shot Packet Duplicator (__namecall & RemoteEvent.FireServer hook)
+local function installMultiBeamRemoteHook()
+	if State.MultiBeamHookInstalled then
+		return
+	end
+	State.CapturedRemoteArgs = State.CapturedRemoteArgs or {}
+
+	local hookmm = resolveExecGlobalFn("hookmetamethod")
+	local getncm = resolveExecGlobalFn("getnamecallmethod")
+	if type(hookmm) ~= "function" or type(getncm) ~= "function" then
+		return
+	end
+
+	pcall(function()
+		local oldNamecall: any
+		oldNamecall = hookmm(game, "__namecall", function(self: any, ...)
+			local method = getncm()
+			if not destroyed and not State._inMultiFire and (method == "FireServer" or method == "fireserver") and typeof(self) == "Instance" and self:IsA("RemoteEvent") then
+				local remName = self.Name
+				local isCombatRem = COMBAT_FIRE_REMOTES[remName] == true
+				local rawArgs = { ... }
+
+				if not isCombatRem and (remName == "CyberArm" or remName == "EvilTech") then
+					local act = rawArgs[1]
+					if act == "strike" or act == "slam" or act == "hack" or act == "blast" then
+						isCombatRem = true
+					end
+				end
+
+				if isCombatRem then
+					State.CapturedRemoteArgs[remName] = {
+						remote = self,
+						args = table.clone(rawArgs),
+					}
+
+					local boostActive = State.BossAura or (( tonumber(State.ShotMultiplier) or 1 ) > 1)
+					if boostActive then
+						local char, hum, root = getCharParts()
+						local liveTarget = getBestBossOrMobTarget(135, 135)
+						local aimPos = (liveTarget and getTargetAimPosition(liveTarget, 1))
+							or (typeof(State.LockedAimPos) == "Vector3" and State.LockedAimPos)
+							or nil
+						local tModel = (liveTarget and liveTarget.model) or State.LockedTargetModel
+						local tRoot = (liveTarget and liveTarget.root) or State.LockedTargetRoot
+
+						local sendArgs = rawArgs
+						if aimPos and root then
+							sendArgs = retargetWeaponRemoteArgs(remName, rawArgs, aimPos, tModel, tRoot, root)
+						end
+
+						local mult = math.clamp(tonumber(State.ShotMultiplier) or 8, 2, 25)
+						local instantCopies = math.min(3, mult - 1)
+						local streamCopies = math.max(0, (mult - 1) - instantCopies)
+
+						State._inMultiFire = true
+						clearWeaponHeat(char, char and char:FindFirstChildOfClass("Tool") or nil)
+						for _ = 1, instantCopies do
+							pcall(oldNamecall, self, table.unpack(sendArgs))
+						end
+						State._inMultiFire = false
+
+						if streamCopies > 0 and not State._streamBurstRunning then
+							State._streamBurstRunning = true
+							local baseTemplate = table.clone(rawArgs)
+							task.spawn(function()
+								for sIdx = 1, streamCopies do
+									task.wait(0.032)
+									if destroyed or (not State.BossAura and (tonumber(State.ShotMultiplier) or 1) <= 1) then
+										break
+									end
+									local cNow, hNow, rNow = getCharParts()
+									if not cNow or not hNow or not rNow or hNow.Health <= 0 then
+										break
+									end
+									clearWeaponHeat(cNow, cNow:FindFirstChildOfClass("Tool"))
+									local tNow = getBestBossOrMobTarget(135, 135)
+									local posNow = (tNow and getTargetAimPosition(tNow, sIdx + 1)) or aimPos
+									local stepArgs = baseTemplate
+									if posNow then
+										syncServerAimToPosition(posNow, State.BossAura)
+										stepArgs = retargetWeaponRemoteArgs(
+											remName,
+											baseTemplate,
+											posNow,
+											(tNow and tNow.model) or tModel,
+											(tNow and tNow.root) or tRoot,
+											rNow
+										)
+									end
+									State._inMultiFire = true
+									pcall(function()
+										self:FireServer(table.unpack(stepArgs))
+									end)
+									State._inMultiFire = false
+								end
+								State._streamBurstRunning = false
+							end)
+						end
+
+						return oldNamecall(self, table.unpack(sendArgs))
+					end
+				end
+			end
+			return oldNamecall(self, ...)
+		end)
+		State.MultiBeamHookInstalled = true
+	end)
+end
+
+-- Melee & Weapon Hitbox Touch Aura (firetouchinterest on DeltaX Mobile)
+local function pulseTouchHitboxAura(char: Model, target: any)
+	if not char or not target or not target.model or not target.root or not target.root.Parent then
+		return
+	end
+	local fti = resolveExecGlobalFn("firetouchinterest")
+	if type(fti) ~= "function" then
+		return
+	end
+	local targetParts = { target.root }
+	local tHead = target.model:FindFirstChild("Head")
+	if tHead and tHead:IsA("BasePart") and tHead ~= target.root then
+		table.insert(targetParts, tHead)
+	end
+
+	local function touchWithTool(tool: Tool?)
+		if not tool or isPortalGunTool(tool) then
+			return
+		end
+		for _, d in ipairs(tool:GetDescendants()) do
+			if d:IsA("BasePart") then
+				for _, tp in ipairs(targetParts) do
+					pcall(fti, d, tp, 0)
+					pcall(fti, d, tp, 1)
+				end
+			end
+		end
+	end
+
+	local held = char:FindFirstChildOfClass("Tool")
+	if held then
+		touchWithTool(held)
 	end
 end
 
-local function refreshHeatHooks()
-	disconnectHeatHooks()
-	if destroyed or not mobConfig.NoOverheat then
+local function fireDirectWeaponRemote(
+	char: Model,
+	root: BasePart,
+	tool: Tool?,
+	aimPos: Vector3,
+	targetModel: Model?,
+	targetRoot: BasePart?,
+	burstCount: number?
+)
+	if not tool or isPortalGunTool(tool) then
 		return
 	end
+	local tName = tool.Name
+	local remName = "WeaponFire"
+	if tName == "LaserGun" then
+		remName = "LaserGunFire"
+	elseif tName == "FreezeGun" then
+		remName = "FreezeGunEvent"
+	elseif tName == "LaserCutter" then
+		remName = "LaserCut"
+	end
+
+	local captured = State.CapturedRemoteArgs and State.CapturedRemoteArgs[remName]
+	local rem = (captured and captured.remote) or ReplicatedStorage:FindFirstChild(remName)
+	if not rem or not rem:IsA("RemoteEvent") then
+		return
+	end
+
+	local sendArgs: { any }
+	if captured and type(captured.args) == "table" and #captured.args > 0 then
+		sendArgs = retargetWeaponRemoteArgs(remName, captured.args, aimPos, targetModel, targetRoot, root)
+	else
+		sendArgs = { aimPos }
+	end
+
+	local shots = math.clamp(tonumber(burstCount) or 1, 1, 6)
+	State._inMultiFire = true
+	for _ = 1, shots do
+		clearWeaponHeat(char, tool)
+		pcall(function()
+			rem:FireServer(table.unpack(sendArgs))
+		end)
+	end
+	State._inMultiFire = false
+end
+
+local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: any, aimPos: Vector3)
+	if not char or not root or not target or not target.model or not target.model.Parent then
+		return
+	end
+	local now = os.clock()
+	local srvNow = workspace:GetServerTimeNow()
+	local dist = target.dist or (aimPos - root.Position).Magnitude
+
+	-- Channel 2 — Touch Hitbox Aura (for any melee / physical hitbox tool)
+	if dist <= 35 then
+		pulseTouchHitboxAura(char, target)
+	end
+
+	-- Channel 3 — Mech CyberArm (ReplicatedStorage.CyberArm; uses attribute MechDeployed)
+	local mechLv = tonumber(char:GetAttribute("MechLevel")) or 0
+	if mechLv > 0 and dist <= 28 then
+		if not CyberArmRemote or not CyberArmRemote.Parent then
+			CyberArmRemote = ReplicatedStorage:FindFirstChild("CyberArm")
+		end
+		if CyberArmRemote and CyberArmRemote:IsA("RemoteEvent") then
+			if char:GetAttribute("MechDeployed") ~= true and (now - lastArmToggleAt >= 1.2) then
+				lastArmToggleAt = now
+				pcall(function()
+					CyberArmRemote:FireServer("toggle", nil)
+				end)
+			end
+			pcall(function()
+				CyberArmRemote:FireServer("aim", aimPos)
+			end)
+			if (tonumber(LocalPlayer:GetAttribute("ArmReady_strike")) or 0) <= srvNow and (now - lastArmStrikeAt >= 0.12) then
+				lastArmStrikeAt = now
+				pcall(function()
+					CyberArmRemote:FireServer("strike", aimPos)
+				end)
+			end
+			if mechLv >= 3 and dist <= 18 and (tonumber(LocalPlayer:GetAttribute("ArmReady_slam")) or 0) <= srvNow and (now - lastArmSlamAt >= 0.22) then
+				lastArmSlamAt = now
+				pcall(function()
+					CyberArmRemote:FireServer("slam", aimPos)
+				end)
+			end
+		end
+	end
+
+	-- Channel 4 — Evil Eye Tech (ReplicatedStorage.EvilTech)
+	local eyeLv = tonumber(LocalPlayer:GetAttribute("EyeLevel")) or 0
+	if eyeLv >= 3 then
+		if not EvilTechRemote or not EvilTechRemote.Parent then
+			EvilTechRemote = ReplicatedStorage:FindFirstChild("EvilTech")
+		end
+		if EvilTechRemote and EvilTechRemote:IsA("RemoteEvent") then
+			if LocalPlayer:GetAttribute("EyePatchOn") ~= true and (now - (State.LastPatchToggleAt or 0) >= 2.0) then
+				State.LastPatchToggleAt = now
+				pcall(function()
+					EvilTechRemote:FireServer("patch")
+				end)
+			end
+			if LocalPlayer:GetAttribute("EyePatchOn") == true then
+				if eyeLv >= 3 and dist <= 65 and (tonumber(LocalPlayer:GetAttribute("EvilReady_hack")) or 0) <= srvNow and (now - lastEvilHackAt >= 0.22) then
+					lastEvilHackAt = now
+					pcall(function()
+						EvilTechRemote:FireServer("hack", target.model)
+					end)
+				end
+				if eyeLv >= 5 and dist <= 90 and (tonumber(LocalPlayer:GetAttribute("EvilReady_blast")) or 0) <= srvNow and (now - lastEvilBlastAt >= 0.30) then
+					lastEvilBlastAt = now
+					local bDelta = aimPos - (root.Position + Vector3.new(0, 1.5, 0))
+					if bDelta.Magnitude > 0.05 then
+						local bDir = bDelta.Unit
+						pcall(function()
+							EvilTechRemote:FireServer("blastAim", bDir)
+						end)
+						task.delay(0.14, function()
+							if EvilTechRemote and EvilTechRemote:IsA("RemoteEvent") then
+								pcall(function()
+									EvilTechRemote:FireServer("blast", bDir)
+								end)
+							end
+						end)
+					end
+				end
+			end
+		end
+	end
+
+	-- Channel 5 — Time Knife (ReplicatedStorage.TimeKnife)
+	if LocalPlayer:GetAttribute("TimeStopActive") == true and (now - lastTimeKnifeAt >= 0.04) then
+		lastTimeKnifeAt = now
+		if not TimeKnifeRemote or not TimeKnifeRemote.Parent then
+			TimeKnifeRemote = ReplicatedStorage:FindFirstChild("TimeKnife")
+		end
+		if TimeKnifeRemote and TimeKnifeRemote:IsA("RemoteEvent") then
+			pcall(function()
+				TimeKnifeRemote:FireServer(aimPos)
+			end)
+		end
+	end
+end
+
+local burstToolLastAt: { [Tool]: number } = setmetatable({}, { __mode = "k" }) :: any
+
+local function pulseWeaponOnce(char: Model, root: BasePart, held: Tool?, aimPos: Vector3, target: any, isAuraAutoTap: boolean?)
+	clearWeaponHeat(char, held)
+	if not held or held.Parent ~= char or isPortalGunTool(held) then
+		return
+	end
+	local tModel = target and target.model or State.LockedTargetModel
+	local tRoot = target and target.root or State.LockedTargetRoot
+
+	-- 1) Fire direct/captured server RemoteEvent burst immediately
+	local directCopies = ((State.BossAura or (tonumber(State.ShotMultiplier) or 1) > 1) and 2 or 1)
+	fireDirectWeaponRemote(char, root, held, aimPos, tModel, tRoot, directCopies)
+
+	-- 2) MobileControls-style clean Activate -> delayed Deactivate tap (never corrupts upvalues and never cancels active hold)
+	local nowClk = os.clock()
+	if isAuraAutoTap then
+		if nowClk - (State.LastAuraToolTapAt or 0) >= 0.14 then
+			State.LastAuraToolTapAt = nowClk
+			burstToolLastAt[held] = nowClk
+			pcall(function()
+				held:Activate()
+			end)
+			task.delay(0.08, function()
+				if held and held.Parent == char and State.BossAura then
+					pcall(function()
+						held:Deactivate()
+					end)
+				end
+			end)
+		end
+	end
+end
+
+local function fireWeaponBurst(heldOverride: Tool?, _charOverride: Model?, _extraCountOnly: number?)
+	if _burstRunning or isBurstingShot or destroyed then
+		return
+	end
+	local char, hum, root = getCharParts()
+	if not char or not hum or not root or hum.Health <= 0 then
+		return
+	end
+	local held = heldOverride or char:FindFirstChildOfClass("Tool")
+	if held and isPortalGunTool(held) then
+		held = nil
+	end
+	clearWeaponHeat(char, held)
+
+	local target = getBestBossOrMobTarget(135, 135)
+	local initialAimPos = target and getTargetAimPosition(target, 1) or (root.Position + root.CFrame.LookVector * 45)
+	if target then
+		State.LockedTargetModel = target.model
+		State.LockedTargetRoot = target.root
+		syncServerAimToPosition(initialAimPos, State.BossAura)
+		fireAuxiliaryCombatChannels(char, root, target, initialAimPos)
+	end
+
+	if (State.ShotMultiplier or 1) <= 1 and not State.BossAura then
+		if held and held.Parent == char then
+			pulseWeaponOnce(char, root, held, initialAimPos, target, false)
+		end
+		return
+	end
+
+	if held and held.Parent == char then
+		pulseWeaponOnce(char, root, held, initialAimPos, target, false)
+	end
+
+	local extraPulses = math.clamp((tonumber(State.ShotMultiplier) or 1) - 1, 1, 20)
+	if extraPulses <= 0 then
+		return
+	end
+
+	_burstRunning = true
+	isBurstingShot = true
+	task.spawn(function()
+		for pulseIdx = 1, extraPulses do
+			task.wait(0.036)
+			if destroyed or ((State.ShotMultiplier or 1) <= 1 and not State.BossAura) then
+				break
+			end
+			local cNow, hNow, rNow = getCharParts()
+			if not cNow or not hNow or not rNow or hNow.Health <= 0 then
+				break
+			end
+			local toolNow = (held and held.Parent == cNow) and held or cNow:FindFirstChildOfClass("Tool")
+			if toolNow and isPortalGunTool(toolNow) then
+				toolNow = nil
+			end
+
+			local liveTarget = getBestBossOrMobTarget(135, 135)
+			local aimPosNow: Vector3 = initialAimPos
+			if liveTarget then
+				State.LockedTargetModel = liveTarget.model
+				State.LockedTargetRoot = liveTarget.root
+				aimPosNow = getTargetAimPosition(liveTarget, pulseIdx + 1)
+				syncServerAimToPosition(aimPosNow, State.BossAura)
+			end
+			if toolNow and toolNow.Parent == cNow then
+				pulseWeaponOnce(cNow, rNow, toolNow, aimPosNow, liveTarget, false)
+			end
+			if liveTarget then
+				fireAuxiliaryCombatChannels(cNow, rNow, liveTarget, aimPosNow)
+			end
+		end
+		_burstRunning = false
+		isBurstingShot = false
+	end)
+end
+
+local function disconnectBurstHooks()
+	for _, c in ipairs(burstToolConns) do
+		c:Disconnect()
+	end
+	table.clear(burstToolConns)
+	if burstCharConn then
+		burstCharConn:Disconnect()
+		burstCharConn = nil
+	end
+end
+
+local function refreshWeaponHook()
+	disconnectBurstHooks()
+	local needHook = (not destroyed) and (mobConfig.NoOverheat or State.AutoNoOverheat or State.BossAura or (State.ShotMultiplier or 1) > 1)
+	if not needHook then
+		return
+	end
+	installAimHook()
+	installMultiBeamRemoteHook()
 
 	local hookedTools: { [Tool]: boolean } = {}
 	local function hookTool(inst: Instance)
@@ -16250,9 +16600,14 @@ local function refreshHeatHooks()
 			return
 		end
 		hookedTools[inst] = true
-		table.insert(heatToolConns, inst.Activated:Connect(function()
-			if not destroyed then
-				clearWeaponHeat(LocalPlayer.Character, inst)
+		table.insert(burstToolConns, inst.Activated:Connect(function()
+			local nowClk = os.clock()
+			if destroyed or _burstRunning or isBurstingShot or (nowClk - (burstToolLastAt[inst] or 0)) < 0.04 then
+				return
+			end
+			clearWeaponHeat(LocalPlayer.Character, inst)
+			if ((State.ShotMultiplier or 1) > 1 or State.BossAura) and inst.Parent == LocalPlayer.Character then
+				fireWeaponBurst(inst)
 			end
 		end))
 	end
@@ -16261,14 +16616,79 @@ local function refreshHeatHooks()
 		if not char then
 			return
 		end
-		for _, child in ipairs(char:GetChildren()) do
-			hookTool(child)
+		for _, ch in ipairs(char:GetChildren()) do
+			hookTool(ch)
 		end
-		table.insert(heatToolConns, char.ChildAdded:Connect(hookTool))
+		table.insert(burstToolConns, char.ChildAdded:Connect(hookTool))
 	end
 
 	bindChar(LocalPlayer.Character)
-	heatCharConn = LocalPlayer.CharacterAdded:Connect(bindChar)
+	burstCharConn = LocalPlayer.CharacterAdded:Connect(bindChar)
+end
+
+local function startBossAuraLoop(myToken: number)
+	installAimHook()
+	installMultiBeamRemoteHook()
+	task.spawn(function()
+		local cycleTick = 0
+		while State.BossAura and myToken == bossAuraToken and not destroyed do
+			local char, hum, root = getCharParts()
+			if not char or not hum or not root or hum.Health <= 0 then
+				clearLockedAimState()
+				State.LastAuraTargetName = "Scanning..."
+				task.wait(0.12)
+				continue
+			end
+
+			local auraRange = tonumber(State.BossAuraRange) or 85
+			local target = getBestBossOrMobTarget(auraRange, math.max(auraRange, 135))
+			if not target or not target.model or not target.model.Parent then
+				clearLockedAimState()
+				State.LastAuraTargetName = "Scanning..."
+				task.wait(0.12)
+				continue
+			end
+
+			cycleTick += 1
+			State.LockedTargetModel = target.model
+			State.LockedTargetRoot = target.root
+			State.LastAuraTargetName = string.format(
+				"%s (%dm • HP %d)",
+				tostring(target.name or target.displayName or "Target"),
+				math.floor(target.dist or 0),
+				math.floor(target.hp or 0)
+			)
+
+			local aimPos = getTargetAimPosition(target, cycleTick)
+			syncServerAimToPosition(aimPos, true)
+
+			-- Channel 1 — Weapon Tool (prioritize ranged guns when target > 10 studs away)
+			local held = char:FindFirstChildOfClass("Tool")
+			local isTeleportingNow = (matMod and type(matMod.IsAutoCollecting) == "function" and matMod:IsAutoCollecting()) or false
+			local targetDist = target.dist or 99
+			local needSwapWeapon = (not held)
+				or (isPortalGunTool(held) and not isTeleportingNow)
+				or (RANGED_TOOLS[held.Name] == nil and MELEE_TOOLS[held.Name] == nil)
+				or (targetDist > 11 and MELEE_TOOLS[held.Name] ~= nil and pickBestWeaponTool(false) ~= nil)
+			if needSwapWeapon and not isTeleportingNow then
+				local preferMode = (targetDist <= 9.5 and "melee" or "ranged")
+				held = equipBestWeapon(preferMode) or equipBestWeapon("ranged") or equipBestWeapon("melee")
+			end
+			if held and held.Parent == char and not isPortalGunTool(held) then
+				pulseWeaponOnce(char, root, held, aimPos, target, true)
+			end
+
+			-- Channels 2, 3, 4, 5 — TouchHitbox, CyberArm, EvilTech, TimeKnife
+			fireAuxiliaryCombatChannels(char, root, target, aimPos)
+
+			task.wait(0.05)
+		end
+
+		if not State.BossAura then
+			clearLockedAimState()
+			State.LastAuraTargetName = "None"
+		end
+	end)
 end
 
 local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, preferMeleeClose: boolean?)
@@ -16300,7 +16720,7 @@ local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, pref
 		held = nil
 	end
 
-	-- 1) Maintain the equipped weapon
+	-- 1) Shoot / Swing equipped real weapon Tool (with Overheat reset & x100 stacked multi-shot burst)
 	if held and not isPortalGunTool(held) then
 		if mobConfig.NoOverheat then
 			resetGunHeatAndLocks(held)
@@ -16315,6 +16735,12 @@ local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, pref
 					end)
 				end
 			end
+		end
+		local fireCooldown = (mobConfig.NoOverheat and 0.04 or 0.18)
+		local inWeaponRange = (isRanged and (dist <= 95) or (dist <= 13.5))
+		if inWeaponRange and now - lastSwingClock >= fireCooldown then
+			lastSwingClock = now
+			fireWeaponBurst(held, char, nil)
 		end
 	end
 
@@ -17455,12 +17881,64 @@ end
 
 function Combat:SetNoOverheat(enabled: boolean)
 	mobConfig.NoOverheat = enabled == true
-	if mobConfig.NoOverheat then
+	State.AutoNoOverheat = mobConfig.NoOverheat or State.BossAura
+	if mobConfig.NoOverheat or State.AutoNoOverheat then
 		local chNow = LocalPlayer.Character
 		clearWeaponHeat(chNow, chNow and chNow:FindFirstChildOfClass("Tool") or nil)
 	end
-	refreshHeatHooks()
+	refreshWeaponHook()
 	refreshRuntimeLoop()
+end
+
+function Combat:SetShotMultiplier(mult: number)
+	State.ShotMultiplier = math.clamp(math.round(tonumber(mult) or 1), 1, 100)
+	refreshWeaponHook()
+end
+
+function Combat:SetDamageMultiplier(mult: number)
+	self:SetShotMultiplier(mult)
+end
+
+function Combat:SetBossAura(enabled: boolean, rangeStuds: number?)
+	if rangeStuds ~= nil then
+		State.BossAuraRange = math.clamp(math.round(tonumber(rangeStuds) or 85), 15, 250)
+	end
+	State.BossAura = enabled == true
+	bossAuraToken += 1
+	if State.BossAura then
+		State.AutoNoOverheat = true
+		mobConfig.NoOverheat = true
+		State.LastAuraTargetName = "Scanning..."
+		local chNow = LocalPlayer.Character
+		clearWeaponHeat(chNow, chNow and chNow:FindFirstChildOfClass("Tool") or nil)
+		installAimHook()
+		startBossAuraLoop(bossAuraToken)
+	else
+		State.AutoNoOverheat = false
+		mobConfig.NoOverheat = false
+		State.LastAuraTargetName = "None"
+		clearLockedAimState()
+	end
+	refreshWeaponHook()
+	refreshRuntimeLoop()
+end
+
+function Combat:SetDamageBoost(enabled: boolean, mult: number?)
+	if mult ~= nil then
+		self:SetShotMultiplier(mult)
+	end
+	self:SetBossAura(enabled, State.BossAuraRange)
+end
+
+function Combat:GetBossAuraStatusText(): string
+	if State.BossAura then
+		return string.format("Aura: ON (%dx) • Target: %s", State.ShotMultiplier, tostring(State.LastAuraTargetName or "Scanning..."))
+	end
+	return "Aura: OFF • Enable to auto-lock & rapid-damage Bosses & Mobs"
+end
+
+function Combat:GetDamageBoostStatusText(): string
+	return self:GetBossAuraStatusText()
 end
 
 function Combat:SetAutoHunt(enabled: boolean, maxDist: number?)
@@ -17547,6 +18025,7 @@ function Combat:GetToggleStates(): { [string]: boolean }
 		AutoAim = mobConfig.AutoAim,
 		LockCameraOnAim = mobConfig.LockCameraOnAim,
 		NoOverheat = mobConfig.NoOverheat,
+		BossAura = State.BossAura,
 		AutoHunt = mobConfig.AutoHunt,
 		MobEsp = mobConfig.MobEsp,
 		AutoMission = missionConfig.AutoEnabled,
@@ -17564,7 +18043,7 @@ function Combat:GetCombatStatusText(): string
 	local mobs = cachedStatusMobs
 	local nearestStr = mobs[1] and ("%s (%.0fm)"):format(mobs[1].displayName, mobs[1].dist) or "None"
 	local aimModeLabel = mobConfig.LockCameraOnAim and "CameraLock" or "Silent"
-	return ("HP: %s | Mobs: %d | Nearest: %s | Filter: %s\nGuardian: Void=%s Heal=%s Home=%s AFK=%s\nAim (%s): %s | Heat: %s | Farm: %s"):format(
+	return ("HP: %s | Mobs: %d | Nearest: %s | Filter: %s\nGuardian: Void=%s Heal=%s Home=%s AFK=%s\nAim (%s): %s | Fire: %dx (%s) | Farm: %s"):format(
 		hpStr,
 		#mobs,
 		nearestStr,
@@ -17575,6 +18054,7 @@ function Combat:GetCombatStatusText(): string
 		guardConfig.AntiAfk and ("ON (%d)"):format(antiAfkCount) or "OFF",
 		aimModeLabel,
 		(mobConfig.AutoAim or mobConfig.AutoHunt) and "ACTIVE" or "OFF",
+		mobConfig.ShotMultiplier,
 		mobConfig.NoOverheat and "NoHeat" or "Std",
 		lastMobMsg
 	)
@@ -17604,18 +18084,22 @@ function Combat:GetMissionStatusText(): string
 end
 
 function Combat:StopAll()
+	self:SetBossAura(false)
+	State.ShotMultiplier = 1
 	guardConfig.AntiVoid = false
 	guardConfig.AutoHeal = false
 	guardConfig.AutoEscapeHome = false
 	mobConfig.AutoAim = false
 	mobConfig.LockCameraOnAim = false
 	mobConfig.NoOverheat = false
+	State.AutoNoOverheat = false
 	mobConfig.AutoHunt = false
 	mobConfig.MobEsp = false
 	missionConfig.AutoEnabled = false
 	huntToken += 1
 	missionToken += 1
-	disconnectHeatHooks()
+	bossAuraToken += 1
+	disconnectBurstHooks()
 	table.clear(skippedMobs)
 	table.clear(mobSkipCounts)
 	releaseMissionSubModes()
@@ -17649,7 +18133,11 @@ Material:SetAutoCrossPlanet(false)
 
 -- Anti-AFK is always enabled automatically on script startup
 Combat:SetAntiAfk(true)
+Combat:SetShotMultiplier(1)
 Combat:SetNoOverheat(false)
+if Combat.SetBossAura then
+	Combat:SetBossAura(false, 85)
+end
 
 local COLOR_OK = Color3.fromRGB(52, 211, 153)
 local COLOR_WARN = Color3.fromRGB(251, 191, 36)
@@ -17754,6 +18242,8 @@ local function delfile(path: string)
 	end
 end
 
+local currentDamageMultiplier = 8
+local dmgBoostEnabled = false
 local _isResetting = false
 local workspaceFolderInitialized = false
 local inGameWorkspaceInitialized = false
@@ -17761,6 +18251,8 @@ local inGameWorkspaceInitialized = false
 local featureStates = {
 	AutoLoot = false,
 	SelectedMaterial = "ALL",
+	BossAndMobAura = false,
+	DamageMultiplier = 8,
 	AutoHeal = false,
 	AutoForceHome = false,
 	AutoMission = false,
@@ -17771,6 +18263,7 @@ local featureStates = {
 
 local TOGGLE_FEATURE_ORDER = {
 	"AutoLoot",
+	"BossAndMobAura",
 	"AutoHeal",
 	"AutoForceHome",
 	"AutoMission",
@@ -17782,11 +18275,13 @@ local TOGGLE_FEATURE_ORDER = {
 local uiControls: { [string]: any } = {}
 
 local materialStatus: any
+local auraTargetStatus: any
 local missionStatus: any
 local researchStatus: any
 
 local drpSelectMaterials: any
 local tglMatAutoCollect: any
+local tglDamageBoost: any
 local tglAutoHeal: any
 local tglAutoEscapeHome: any
 local tglAutoMission: any
@@ -17794,6 +18289,16 @@ local tglMissionUnsafe: any
 local tglAutoResearch: any
 local tglAutoBuyFinish: any
 local tglAntiAfk: any
+
+local function getAuraStatusText(): string
+	if Combat.GetBossAuraStatusText then
+		return Combat:GetBossAuraStatusText()
+	end
+	if featureStates.BossAndMobAura then
+		return string.format("Aura: ON (%dx) • Target: Scanning...", currentDamageMultiplier)
+	end
+	return "Aura: OFF • Enable to auto-lock & rapid-damage Bosses & Mobs"
+end
 
 local function syncInGameWorkspaceMirror(activeCount: number)
 	pcall(function()
@@ -17806,8 +18311,7 @@ local function syncInGameWorkspaceMirror(activeCount: number)
 		mirror:SetAttribute("Hub", "ZeroSnowHub")
 		mirror:SetAttribute("ActiveCount", activeCount)
 		mirror:SetAttribute("SelectedMaterial", tostring(featureStates.SelectedMaterial or "ALL"))
-		mirror:SetAttribute("DamageMultiplier", nil)
-		mirror:SetAttribute("BossAndMobAura", nil)
+		mirror:SetAttribute("DamageMultiplier", tonumber(featureStates.DamageMultiplier) or 8)
 		mirror:SetAttribute("ResetHint", "Delete ZeroSnowHub_Workspace or executor ZeroSnowHub folder to reset all features to default.")
 
 		local enabledSub = mirror:FindFirstChild("EnabledFeatures")
@@ -17815,10 +18319,6 @@ local function syncInGameWorkspaceMirror(activeCount: number)
 			enabledSub = Instance.new("Folder")
 			enabledSub.Name = "EnabledFeatures"
 			enabledSub.Parent = mirror
-		end
-		local oldAuraMarker = enabledSub:FindFirstChild("BossAndMobAura.ON")
-		if oldAuraMarker then
-			oldAuraMarker:Destroy()
 		end
 
 		for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
@@ -17864,10 +18364,6 @@ local function syncWorkspaceFolderState()
 	if not isfolder("ZeroSnowHub/EnabledFeatures") then
 		makefolder("ZeroSnowHub/EnabledFeatures")
 	end
-	local oldAuraFlag = "ZeroSnowHub/EnabledFeatures/BossAndMobAura.ON.txt"
-	if isfile(oldAuraFlag) then
-		delfile(oldAuraFlag)
-	end
 
 	for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
 		local flagFile = "ZeroSnowHub/EnabledFeatures/" .. featName .. ".ON.txt"
@@ -17875,9 +18371,10 @@ local function syncWorkspaceFolderState()
 			writefile(
 				flagFile,
 				string.format(
-					"Feature: %s\nStatus: ON\nSelectedMaterial: %s\nNote: Delete the ZeroSnowHub folder to reset all features to default.\n",
+					"Feature: %s\nStatus: ON\nSelectedMaterial: %s\nDamageMultiplier: %dx\nNote: Delete the ZeroSnowHub folder to reset all features to default.\n",
 					featName,
-					tostring(featureStates.SelectedMaterial or "ALL")
+					tostring(featureStates.SelectedMaterial or "ALL"),
+					tonumber(featureStates.DamageMultiplier) or 8
 				)
 			)
 		else
@@ -17894,6 +18391,8 @@ local function syncWorkspaceFolderState()
 		Features = {
 			AutoLoot = featureStates.AutoLoot == true,
 			SelectedMaterial = tostring(featureStates.SelectedMaterial or "ALL"),
+			BossAndMobAura = featureStates.BossAndMobAura == true,
+			DamageMultiplier = tonumber(featureStates.DamageMultiplier) or 8,
 			AutoHeal = featureStates.AutoHeal == true,
 			AutoForceHome = featureStates.AutoForceHome == true,
 			AutoMission = featureStates.AutoMission == true,
@@ -17920,8 +18419,10 @@ local function syncWorkspaceFolderState()
 		"------------------------------------------------------------",
 		string.format("Active Features Count : %d", activeCount),
 		string.format("Selected Material     : %s", tostring(featureStates.SelectedMaterial or "ALL")),
+		string.format("Damage Multiplier     : %dx", tonumber(featureStates.DamageMultiplier) or 8),
 		"------------------------------------------------------------",
 		string.format("[%-3s] AutoLoot", featureStates.AutoLoot and "ON" or "OFF"),
+		string.format("[%-3s] BossAndMobAura (%dx)", featureStates.BossAndMobAura and "ON" or "OFF", tonumber(featureStates.DamageMultiplier) or 8),
 		string.format("[%-3s] AutoHeal", featureStates.AutoHeal and "ON" or "OFF"),
 		string.format("[%-3s] AutoForceHome", featureStates.AutoForceHome and "ON" or "OFF"),
 		string.format("[%-3s] AutoMission", featureStates.AutoMission and "ON" or "OFF"),
@@ -18014,35 +18515,47 @@ do
 	})
 	uiControls.AutoLootToggle = tglMatAutoCollect
 
-	Tab:CreateSection("Boss Auto Aim & Shoot")
+	Tab:CreateSection("Boss & Mob Boost")
 
-	Tab:CreateButton({
-		Name = "Equip / holster Boss Laser",
-		AccentColor = COLOR_FROST,
-		Callback = function()
-			local player = game:GetService("Players").LocalPlayer
-			local character = player.Character
-			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-			if not humanoid or humanoid.Health <= 0 then
+	auraTargetStatus = Tab:CreateParagraph({
+		Title = "Aura Target",
+		Content = getAuraStatusText(),
+		FixedHeight = 46,
+		AccentColor = COLOR_ERR,
+	})
+
+	tglDamageBoost = Tab:CreateToggle({
+		Name = "aim boss & auto shoot",
+		CurrentValue = false,
+		Callback = function(state: boolean)
+			if _isResetting then
 				return
 			end
-			local held = character:FindFirstChildOfClass("Tool")
-			if held and held:HasTag("PvEBossGun") then
-				humanoid:UnequipTools()
-				return
-			end
-			local backpack = player:FindFirstChildOfClass("Backpack")
-			if backpack then
-				for _, item in backpack:GetChildren() do
-					if item:IsA("Tool") and item:HasTag("PvEBossGun") then
-						humanoid:EquipTool(item)
-						return
-					end
+			local isOn = (state == true)
+			dmgBoostEnabled = isOn
+			featureStates.BossAndMobAura = isOn
+			if isOn then
+				Combat:SetNoOverheat(true)
+				Combat:SetShotMultiplier(currentDamageMultiplier)
+				if Combat.SetBossAura then
+					Combat:SetBossAura(true, 85)
 				end
+				syncWorkspaceFolderState()
+				auraTargetStatus:Set({ Content = getAuraStatusText() })
+				notify("Boss & Mob Boost", string.format("Boss & Mob Aura ON (%dx)", currentDamageMultiplier), COLOR_OK, 2)
+			else
+				if Combat.SetBossAura then
+					Combat:SetBossAura(false)
+				end
+				Combat:SetShotMultiplier(1)
+				Combat:SetNoOverheat(false)
+				syncWorkspaceFolderState()
+				auraTargetStatus:Set({ Content = getAuraStatusText() })
+				notify("Boss & Mob Boost", "Boss & Mob Aura OFF", COLOR_ERR, 2)
 			end
-			notify("Boss Laser", "This server has not issued a Boss Laser to your inventory.", COLOR_WARN, 3)
 		end,
 	})
+	uiControls.BossAuraToggle = tglDamageBoost
 
 	Tab:CreateSection("Survival")
 
@@ -18295,6 +18808,9 @@ local function refreshActiveTabStatus(tabName: string)
 		if materialStatus then
 			materialStatus:Set({ Content = Material:GetStatusText() })
 		end
+		if auraTargetStatus then
+			auraTargetStatus:Set({ Content = getAuraStatusText() })
+		end
 		if missionStatus then
 			missionStatus:Set({ Content = Combat:GetMissionStatusText() })
 		end
@@ -18311,8 +18827,13 @@ local function resetAllFeaturesToDefault(reason: string?)
 	end
 	_isResetting = true
 
+	dmgBoostEnabled = false
+	currentDamageMultiplier = 8
+
 	featureStates.AutoLoot = false
 	featureStates.SelectedMaterial = "ALL"
+	featureStates.BossAndMobAura = false
+	featureStates.DamageMultiplier = 8
 	featureStates.AutoHeal = false
 	featureStates.AutoForceHome = false
 	featureStates.AutoMission = false
@@ -18324,6 +18845,10 @@ local function resetAllFeaturesToDefault(reason: string?)
 	Material:SetAutoCollect(false)
 	Material:SetSelectedItem("ALL")
 	Material:SetSelectedItems({ "ALL" })
+	if Combat.SetBossAura then
+		Combat:SetBossAura(false)
+	end
+	Combat:SetShotMultiplier(1)
 	Combat:SetNoOverheat(false)
 	Combat:SetAutoHeal(false, 40)
 	Combat:SetAutoEscapeHome(false, 25)
@@ -18339,6 +18864,9 @@ local function resetAllFeaturesToDefault(reason: string?)
 	end
 	if uiControls.MaterialDropdown then
 		uiControls.MaterialDropdown:Set("ALL", true)
+	end
+	if uiControls.BossAuraToggle then
+		uiControls.BossAuraToggle:Set(false, true)
 	end
 	if uiControls.AutoHealToggle then
 		uiControls.AutoHealToggle:Set(false, true)
@@ -18456,6 +18984,7 @@ end)
 
 local function unloadAll()
 	monitorActive = false
+	dmgBoostEnabled = false
 	if homeKeyConn then
 		homeKeyConn:Disconnect()
 		homeKeyConn = nil
