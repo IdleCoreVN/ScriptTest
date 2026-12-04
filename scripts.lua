@@ -1,20 +1,18 @@
 --!nonstrict
 -- Luau / LocalScript / StarterPlayer > StarterPlayerScripts
 -- Adapter inspected against JujutsuBeatdown_PVE - Copy.rbxl, 2026-12-04.
--- The inspected copy contains no server scripts. Damage, NPC AI, rewards and
--- movement acceptance require the original server. Freeze has no client endpoint.
+-- The inspected copy contains no server scripts. Damage, regeneration and
+-- movement acceptance require the original server.
 -- Existing copy errors include ByteNet.dataTypes.nothing and CameraModule.Popper.
--- v2: ground-checked rear teleports, stable targeting and AoE skill selection.
--- Kill Aura uses the existing M1/ability controllers and their server cooldowns.
--- AntiAFK uses CreateVirtualInput when available. Idle disconnect prevention
--- remains unverified. This file does not persist across a teleport by itself.
+-- v3: mob/boss farming with emergency recovery below 30%, resume at 60%.
+-- Farm uses the existing M1/ability controllers and their server cooldowns.
+-- Health is read from the game. Recovery waits for server-side healing.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
 local UserInputService = game:GetService("UserInputService")
-local GuiService = game:GetService("GuiService")
 local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
@@ -40,21 +38,23 @@ local TELEPORT = {
     targetTurnCosine = math.cos(math.rad(25)),
     angles = { 0, math.rad(25), math.rad(-25) },
 }
+local RECOVERY = {
+    enterFraction = 0.30,
+    resumeFraction = 0.60,
+    minimumHeight = 60,
+    retryInterval = 0.5,
+    displacement = 8,
+}
 local settings = {
     level = 2,
     enabled = true,
     gather = false,
-    aura = true,
     targetMode = "Đám đông",
     attack = true,
     skills = true,
     dodge = true,
     behind = true,
     retreat = true,
-    cards = true,
-    cardMode = "Gem trước",
-    claim = true,
-    antiAFK = true,
 }
 local alive = true
 local connections = {}
@@ -71,27 +71,33 @@ local activeSkill
 local lastSkillAt = 0
 local lastSkillAttemptAt = -math.huge
 local skillRetryAt = {}
-local lastCardAttempt = 0
-local lastClaimAttempt = -math.huge
-local claimAttempts = 0
-local claimSignature = ""
-local lastPveSeen = 0
 local gatherTarget, gatherUntil, nextGatherAt
 local lured = setmetatable({}, { __mode = "k" })
 local retreating = false
 local teleportTarget, lastTeleportPosition, lastTargetPosition, lastTargetForward
 local lastTeleportAt = -math.huge
 local lastTeleportSucceededAt = -math.huge
-local afkInput
-local lastInputAt = os.clock()
-local nextAFKAt = os.clock() + 90
-local afkStatus = "đang kiểm tra API"
+local recovering = false
+local recoveryAnchor, recoveryOrigin, recoveryForward
+local lastRecoveryAttemptAt = -math.huge
+local healthConnection, maxHealthConnection
+local recoveryStep
 local statusText = "Đang nạp adapter của map"
 
 local function resetTeleport()
     teleportTarget, lastTeleportPosition, lastTargetPosition, lastTargetForward = nil, nil, nil, nil
     lastTeleportAt = -math.huge
     lastTeleportSucceededAt = -math.huge
+end
+local function resetRecovery()
+    recovering = false
+    recoveryAnchor, recoveryOrigin, recoveryForward = nil, nil, nil
+    lastRecoveryAttemptAt = -math.huge
+end
+local function disconnectHealth()
+    if healthConnection then healthConnection:Disconnect() end
+    if maxHealthConnection then maxHealthConnection:Disconnect() end
+    healthConnection, maxHealthConnection = nil, nil
 end
 
 local function connect(signal, callback)
@@ -158,7 +164,7 @@ local header = create("TextLabel", panel, {
     BackgroundTransparency = 1,
     Position = UDim2.fromOffset(16, 10),
     Size = UDim2.new(1, -100, 0, 28),
-    Text = "SONIC · PvE",
+    Text = "SONIC · FARM",
     Font = Enum.Font.GothamBold,
     TextSize = 18,
     TextColor3 = palette.text,
@@ -219,7 +225,7 @@ local reopen = create("TextButton", gui, {
     Position = UDim2.new(0, 14, 0.5, -20),
     Size = UDim2.fromOffset(84, 40),
     BackgroundColor3 = palette.surface,
-    Text = "PvE",
+    Text = "Farm",
     Font = Enum.Font.GothamBold,
     TextSize = 16,
     TextColor3 = palette.accent,
@@ -311,8 +317,19 @@ local function dropdown(key, label, values)
     refresh()
 end
 
-toggle("enabled", "Tự động PvE")
-toggle("aura", "Kill Aura · M1 + skill")
+toggle("enabled", "Farm mob / boss")
+rowOrder += 1
+create("TextLabel", body, {
+    Name = "RecoveryRule",
+    LayoutOrder = rowOrder,
+    Size = UDim2.new(1, 0, 0, 34),
+    BackgroundTransparency = 1,
+    Text = "HP < 30% · lên cao | HP >= 60% · farm tiếp",
+    TextWrapped = true,
+    Font = Enum.Font.Gotham,
+    TextSize = 12,
+    TextColor3 = palette.muted,
+})
 dropdown("level", "Mức hoạt động · Lv", { 1, 2, 3, 4, 5 })
 dropdown("targetMode", "Chọn mục tiêu", { "Đám đông", "Boss trước", "Máu thấp" })
 toggle("behind", "Teleport sau lưng mob / boss")
@@ -321,18 +338,6 @@ toggle("attack", "M1 / đánh thường")
 toggle("skills", "Dùng skill theo cooldown")
 toggle("dodge", "Né khi NPC ra chiêu")
 toggle("retreat", "Bay lên khi hết skill")
-toggle("cards", "Tự chọn thẻ")
-dropdown("cardMode", "Ưu tiên thẻ", { "Gem trước", "Sinh tồn", "Sát thương" })
-toggle("claim", "Nhận gem Index ở lobby")
-toggle("antiAFK", "AntiAFK · tùy hỗ trợ API")
-rowOrder += 1
-local freeze = rowButton(body, "Freeze", "Freeze toàn bộ · cần server NPC")
-freeze.LayoutOrder = rowOrder
-freeze.TextColor3 = palette.muted
-decorateButton(freeze)
-connect(freeze.Activated, function()
-    notice("freeze", "Map không có endpoint đóng băng NPC. Cần bổ sung code server gốc.")
-end)
 rowOrder += 1
 local rally = rowButton(body, "Rally", "Đặt điểm tập kết tại vị trí hiện tại")
 rally.LayoutOrder = rowOrder
@@ -371,7 +376,6 @@ end
 connect(minimize.Activated, function() showPanel(false) end)
 connect(reopen.Activated, function() showPanel(true) end)
 connect(UserInputService.InputBegan, function(input, processed)
-    lastInputAt = os.clock()
     if not processed and input.KeyCode == Enum.KeyCode.RightControl then
         showPanel(not panel.Visible)
     end
@@ -391,13 +395,7 @@ local dependencies = {
     Hotbar = "Client.Features.Hotbar.HotbarController",
     Cooldown = "Client.Features.Cooldown.CooldownController",
     State = "Client.Features.State.StateController",
-    PlayerData = "Client.Features.Data.PlayerDataController",
     Run = "PlaceClient.Features.RunController",
-    Augments = "PlaceClient.Features.Augments",
-    AugmentData = "Shared.Data.PVE.Augments",
-    Index = "Shared.Data.PVE.AugmentIndex",
-    BridgeNet = "Packages.BridgeNet",
-    Environment = "Shared.Utility.EnvironmentUtility",
 }
 for name, path in pairs(dependencies) do
     local worker = task.defer(function()
@@ -459,6 +457,8 @@ local function setCharacter(value)
     setAttack(false)
     releaseSkill()
     stopMotion()
+    disconnectHealth()
+    resetRecovery()
     table.clear(skillRetryAt)
     lastSkillAttemptAt = -math.huge
     character = value
@@ -477,10 +477,32 @@ local function characterReady()
     if not character then return false end
     local nextHumanoid = character:FindFirstChildOfClass("Humanoid")
     local nextRoot = character:FindFirstChild("HumanoidRootPart")
-    if root ~= nextRoot or humanoid ~= nextHumanoid then stopMotion() end
+    if root ~= nextRoot or humanoid ~= nextHumanoid then
+        stopMotion()
+        disconnectHealth()
+        resetRecovery()
+    end
     humanoid, root = nextHumanoid, nextRoot
     if not humanoid or not root or not root:IsA("BasePart") or humanoid.Health <= 0 then
         return false
+    end
+    if not healthConnection then
+        local watched = humanoid
+        local function healthChanged()
+            if not alive or not settings.enabled or humanoid ~= watched then return end
+            guarded("recovery", function()
+                if watched.Health <= 0 then
+                    setAttack(false)
+                    releaseSkill()
+                    stopMotion()
+                    resetRecovery()
+                elseif recoveryStep then
+                    recoveryStep(os.clock())
+                end
+            end)
+        end
+        healthConnection = watched.HealthChanged:Connect(healthChanged)
+        maxHealthConnection = watched:GetPropertyChangedSignal("MaxHealth"):Connect(healthChanged)
     end
     rallyPoint = rallyPoint or root.Position
     return true
@@ -542,7 +564,7 @@ local function selectTarget(preset, now)
     end
     if locked then
         best = currentTarget
-    elseif settings.aura and #eligible > 0 then
+    elseif #eligible > 0 then
         table.sort(eligible, function(a, b) return a.distance < b.distance end)
         local bestScore = -math.huge
         -- A bounded set of nearby centers avoids an unbounded all-pairs scan.
@@ -632,10 +654,9 @@ local function rearDistance(model, part)
     return math.clamp(depth * 0.5 + root.Size.Z * 0.5 + 2,
         TELEPORT.minimumDistance, TELEPORT.maximumDistance)
 end
-local function behindDestination(model, part)
-    local forward = flatForward(part)
-    local distance = rearDistance(model, part)
-    local excluded = { character, model }
+local function prepareQueries(model)
+    local excluded = { character }
+    if model then table.insert(excluded, model) end
     local living = Workspace:FindFirstChild("Living")
     if living then table.insert(excluded, living) end
     for other in pairs(candidates) do
@@ -645,22 +666,43 @@ local function behindDestination(model, part)
     spaceParams.FilterDescendantsInstances = excluded
     groundParams.CollisionGroup = root.CollisionGroup
     spaceParams.CollisionGroup = root.CollisionGroup
+end
+local function characterClearance()
     local standingHeight = humanoid.HipHeight + root.Size.Y * 0.5
     if humanoid.RigType == Enum.HumanoidRigType.R6 then standingHeight += 2 end
     local clearance = Vector3.new(math.max(2.8, root.Size.X + 0.8),
         math.max(3.5, standingHeight * 2 - 0.4), math.max(2, root.Size.Z + 0.8))
+    return standingHeight, clearance
+end
+local function groundedFrame(point, forward, rayHeight, rayDepth, maximumGroundY)
+    local ground = Workspace:Raycast(point + Vector3.new(0, rayHeight, 0), Vector3.new(0, -rayDepth, 0), groundParams)
+    if not ground or ground.Normal.Y < 0.55 or ground.Position.Y > maximumGroundY then return nil end
+    local standingHeight, clearance = characterClearance()
+    local position = Vector3.new(point.X, ground.Position.Y + standingHeight + 0.1, point.Z)
+    local frame = CFrame.lookAt(position, position + forward)
+    return #Workspace:GetPartBoundsInBox(frame, clearance, spaceParams) == 0 and frame or nil
+end
+local function behindDestination(model, part)
+    local forward = flatForward(part)
+    local distance = rearDistance(model, part)
+    prepareQueries(model)
+    local standingHeight = characterClearance()
     for _, angle in ipairs(TELEPORT.angles) do
         local rear = CFrame.Angles(0, angle, 0):VectorToWorldSpace(-forward)
         local point = part.Position + rear * distance
         local rayHeight = math.max(8, part.Size.Y * 0.5 + 2)
         local rayDepth = math.max(32, part.Size.Y + standingHeight + 16)
-        local ground = Workspace:Raycast(point + Vector3.new(0, rayHeight, 0), Vector3.new(0, -rayDepth, 0), groundParams)
-        if not ground or ground.Normal.Y < 0.55 or ground.Position.Y > part.Position.Y + 1 then continue end
-        local position = Vector3.new(point.X, ground.Position.Y + standingHeight + 0.1, point.Z)
-        local frame = CFrame.lookAt(position, Vector3.new(part.Position.X, position.Y, part.Position.Z))
-        if #Workspace:GetPartBoundsInBox(frame, clearance, spaceParams) == 0 then return frame end
+        local frame = groundedFrame(point, -rear, rayHeight, rayDepth, part.Position.Y + 1)
+        if frame then return frame end
     end
     return nil
+end
+local function moveRoot(frame)
+    humanoid:Move(Vector3.zero)
+    local rootOffset = character:GetPivot():ToObjectSpace(root.CFrame)
+    character:PivotTo(frame * rootOffset:Inverse())
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
 end
 local function teleportBehind(model, part, now)
     if now - lastTeleportAt < TELEPORT.interval then return false end
@@ -679,17 +721,86 @@ local function teleportBehind(model, part, now)
         return false
     end
     stopMotion()
-    humanoid:Move(Vector3.zero)
-    local rootOffset = character:GetPivot():ToObjectSpace(root.CFrame)
-    character:PivotTo(frame * rootOffset:Inverse())
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.AssemblyAngularVelocity = Vector3.zero
+    moveRoot(frame)
     teleportTarget = model
     lastTeleportPosition = frame.Position
     lastTargetPosition = part.Position
     lastTargetForward = forward
     lastTeleportSucceededAt = now
     notices.teleport = nil
+    return true
+end
+
+local function recoveryDestination(preset)
+    prepareQueries()
+    local _, clearance = characterClearance()
+    local height = math.max(RECOVERY.minimumHeight, preset.height)
+    local offsets = { Vector3.zero, Vector3.new(24, 0, 0), Vector3.new(-24, 0, 0),
+        Vector3.new(0, 0, 24), Vector3.new(0, 0, -24) }
+    for level = 0, 2 do
+        for _, offset in ipairs(offsets) do
+            local point = recoveryOrigin + offset + Vector3.new(0, height + level * 25, 0)
+            local frame = CFrame.lookAt(point, point + recoveryForward)
+            if #Workspace:GetPartBoundsInBox(frame, clearance, spaceParams) == 0 then return frame end
+        end
+    end
+    return nil
+end
+
+recoveryStep = function(now)
+    if not root or not root.Parent or not humanoid or humanoid.Health <= 0 or humanoid.MaxHealth <= 0 then return false end
+    local fraction = humanoid.Health / humanoid.MaxHealth
+    if not recovering and fraction >= RECOVERY.enterFraction then return false end
+    local preset = PRESETS[settings.level]
+    if not recovering then
+        recovering = true
+        recoveryOrigin = root.Position
+        recoveryForward = flatForward(root)
+        gatherTarget, nextGatherAt = nil, nil
+        resetTeleport()
+        setAttack(false)
+        releaseSkill()
+        stopMotion()
+    end
+    setAttack(false)
+    if fraction >= RECOVERY.resumeFraction then
+        prepareQueries()
+        local landing
+        if settings.behind and currentTarget and npcAlive(currentTarget) then
+            local part = npcRoot(currentTarget)
+            if part then landing = behindDestination(currentTarget, part) end
+        end
+        landing = landing or groundedFrame(recoveryOrigin, recoveryForward, 8, 512, recoveryOrigin.Y + 1)
+        if landing then
+            stopMotion()
+            moveRoot(landing)
+            resetRecovery()
+            resetTeleport()
+            lastTeleportAt, lastTeleportSucceededAt = now, now
+            notices.recovery = nil
+            statusText = "HP đã hồi · tiếp tục farm"
+            return false
+        end
+        statusText = "HP đã hồi · chờ điểm đáp an toàn"
+    else
+        statusText = string.format("Nghỉ hồi HP %.0f%% / 60%% · chờ hồi máu từ game", fraction * 100)
+    end
+    local displaced = recoveryAnchor and (root.Position - recoveryAnchor).Magnitude > RECOVERY.displacement
+    if (not recoveryAnchor or displaced) and now - lastRecoveryAttemptAt >= RECOVERY.retryInterval then
+        lastRecoveryAttemptAt = now
+        local frame = recoveryDestination(preset)
+        if frame then
+            stopMotion()
+            moveRoot(frame)
+            recoveryAnchor = frame.Position
+            notices.recovery = nil
+        else
+            notice("recovery", "Chưa có điểm trên cao đủ khoảng trống · đang thử lại")
+        end
+    end
+    if recoveryAnchor then
+        moveTo(recoveryAnchor, recoveryAnchor + recoveryForward, preset)
+    end
     return true
 end
 
@@ -758,9 +869,11 @@ local function combatStep(now)
         setAttack(false)
         releaseSkill()
         stopMotion()
-        statusText = settings.enabled and "Đang chờ nhân vật" or "Đã dừng PvE"
+        resetRecovery()
+        statusText = settings.enabled and "Đang chờ nhân vật" or "Đã dừng farm"
         return
     end
+    if recoveryStep(now) then return end
     local preset = PRESETS[settings.level]
     local count
     local previousTarget = currentTarget
@@ -775,13 +888,12 @@ local function combatStep(now)
     end
     local targetRoot = npcRoot(currentTarget)
     if not targetRoot then return end
-    lastPveSeen = now
     local targetPosition = targetRoot.Position
     local ready, totalSkills = skillAvailability()
     local casting = isCasting()
-    local cooldownRetreat = settings.aura and settings.retreat and settings.skills and totalSkills > 0 and #ready == 0 and not casting
+    local cooldownRetreat = settings.retreat and settings.skills and totalSkills > 0 and #ready == 0 and not casting
     if retreating then
-        cooldownRetreat = settings.aura and settings.retreat and settings.skills and totalSkills > 0 and #ready == 0
+        cooldownRetreat = settings.retreat and settings.skills and totalSkills > 0 and #ready == 0
     end
     local danger
     if settings.dodge then
@@ -798,7 +910,7 @@ local function combatStep(now)
         local offset = root.Position - targetPosition
         desired = targetPosition + (offset.Magnitude > 0.1 and offset.Unit or Vector3.zAxis) * 5
     end
-    local phase = (settings.aura and "Kill Aura · " or "Theo mục tiêu · ") .. currentTarget.Name
+    local phase = "Farm · " .. currentTarget.Name
     local canAttack = true
     -- Rear teleport handles directional attacks without repeatedly flying away.
     retreating = cooldownRetreat or (danger ~= nil and not settings.behind)
@@ -835,7 +947,7 @@ local function combatStep(now)
         -- Let contact state catch up before choosing a ground/air attack variant.
         if now - lastTeleportSucceededAt < 0.1 then canAttack = false end
     end
-    if canAttack and settings.aura then
+    if canAttack then
         local slot = settings.skills and chooseCombatSkill(ready, danger, now) or nil
         if slot and not casting and inRange and now - lastSkillAt > 0.7 and now - lastSkillAttemptAt > 0.25 then
             setAttack(false)
@@ -864,137 +976,17 @@ local function combatStep(now)
     statusText = string.format("%s · %d NPC · Lv %d", phase, count, settings.level)
 end
 
--- Gems are awarded once for each previously unpicked Index entry.
--- Combat scores are a configurable heuristic, not a universal optimal build.
-local EFFECT_SCORES = {
-    VampiricTechnique = 70, SecondChance = 66, Culling = 60,
-    CursedEcho = 57, ChainExorcism = 54, CursedFinisher = 65, DontMove = 45,
-    ExorcistsRhythm = 49, LimitBreak = 48, SecondWind = 42,
-}
-local function indexData()
-    local data = modules.PlayerData and modules.PlayerData.Data
-    return data and data.PvE and data.PvE.AugmentIndex
-end
-local function chooseCard(offer, index, hpFraction, mode, augmentData, indexModule)
-    local bestIndex, bestScore = nil, -math.huge
-    for slotIndex, card in ipairs(offer.cards or {}) do
-        local definition = augmentData.Resolve(card.id)
-        if not definition then continue end
-        local score = EFFECT_SCORES[card.id] or 20
-        local stats = definition.Stats or {}
-        score += (stats.Damage or 0) * 150 + (stats.M1Speed or 0) * 120
-        score += (stats.AbilityHaste or 0) * 1.8 + (stats.MaxHealth or 0) * 70
-        if definition.Vow then score -= 30 end
-        if mode == "Sinh tồn" then
-            score += (stats.MaxHealth or 0) * 180
-            if card.id == "VampiricTechnique" or card.id == "SecondChance" then score += 60 end
-        elseif mode == "Sát thương" then
-            score += (stats.Damage or 0) * 200 + (stats.M1Speed or 0) * 180
-        elseif mode == "Gem trước" then
-            -- Unknown profile must never be treated as an empty collection.
-            if type(index) == "table" then
-                local state = indexModule.State(index, card.id)
-                if state == "Unseen" or state == "Seen" then
-                    score += 10000 + (indexModule.GemsFor(card.id) or 0) * 1000
-                end
-            end
-        end
-        if hpFraction < 0.3 then
-            score += (stats.MaxHealth or 0) * 150
-        end
-        if score > bestScore then bestIndex, bestScore = slotIndex, score end
-    end
-    if mode == "Sinh tồn" and hpFraction < 0.22 then
-        return #(offer.cards or {}) + 1
-    end
-    return bestIndex
-end
-local function cardStep(now)
-    local run = modules.Run
-    if not settings.cards or not run or not run.Store or not modules.Augments
-        or not modules.AugmentData or not modules.Index then return end
-    local state = run.Store:GetState()
-    local offer = state.augmentOffer
-    if not offer or state.augmentOfferHidden or state.augmentPending or state.augmentRerolling then return end
-    if type(offer.endsAt) ~= "number" or Workspace:GetServerTimeNow() >= offer.endsAt then return end
-    if now - lastCardAttempt < 0.65 then return end
-    local profile = indexData()
-    if settings.cardMode == "Gem trước" and type(profile) ~= "table" then
-        notice("cards", "Đang chờ đồng bộ Index để chọn thẻ có gem")
-        return
-    end
-    local healthFraction = humanoid and humanoid.MaxHealth > 0 and humanoid.Health / humanoid.MaxHealth or 1
-    local chosen = chooseCard(offer, profile, healthFraction, settings.cardMode, modules.AugmentData, modules.Index)
-    if chosen then
-        lastCardAttempt = now
-        modules.Augments.Pick(chosen)
-        notices.cards = nil
-    end
-end
-local claimBridge
-local function claimStep(now)
-    if not settings.claim or not modules.Index or not modules.BridgeNet or not modules.Environment then return end
-    -- Hub is verified using the map's place-id resolver. Offline copies return false.
-    if not modules.Environment.IsPlaceName("PVELobby") then return end
-    if now - lastPveSeen < 8 then return end
-    local profile = indexData()
-    if type(profile) ~= "table" then return end
-    local claimable, gems = modules.Index.Claimable(profile)
-    if #claimable == 0 then
-        if claimSignature ~= "" then
-            notice("claim", "Index đã đồng bộ · không còn gem chờ nhận")
-        end
-        claimAttempts, claimSignature = 0, ""
-        return
-    end
-    local signature = table.concat(claimable, "|")
-    if signature ~= claimSignature then
-        claimSignature, claimAttempts = signature, 0
-    end
-    if claimAttempts >= 3 or now - lastClaimAttempt < 12 then return end
-    claimBridge = claimBridge or modules.BridgeNet.ClientBridge("AugmentIndex")
-    claimBridge:Fire({ ClaimAll = true })
-    lastClaimAttempt = now
-    claimAttempts += 1
-    notice("claim", "Đã gửi nhận " .. gems .. " gem · chờ server xác nhận")
-end
-
-local function setupAFK()
-    local ok, value = pcall(function() return UserInputService:CreateVirtualInput() end)
-    if ok and value then
-        afkInput = value
-        afkStatus = "API sẵn sàng · chưa xác minh ngắt AFK"
-    else
-        afkStatus = "API input không khả dụng trong phiên này"
-    end
-end
-setupAFK()
-local function afkStep(now, force)
-    if not settings.antiAFK or not afkInput then return end
-    if now < nextAFKAt and not force then return end
-    nextAFKAt = now + 90
-    if not force and now - lastInputAt < 90 then return end
-    if GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() then return end
-    local pressed = pcall(function() afkInput:SendKey(true, Enum.KeyCode.F15, false) end)
-    local released = pcall(function() afkInput:SendKey(false, Enum.KeyCode.F15, false) end)
-    afkStatus = pressed and released and "Đã gửi input · chưa xác minh ngắt AFK" or "Input bị từ chối · cần thao tác trực tiếp"
-end
-connect(player.Idled, function()
-    guarded("afk", function() afkStep(os.clock(), true) end)
-end)
-
 local function cleanup()
     if not alive then return end
     alive = false
     setAttack(false)
     releaseSkill()
     stopMotion()
+    resetRecovery()
+    disconnectHealth()
     for _, connection in ipairs(connections) do connection:Disconnect() end
     if cameraConnection then cameraConnection:Disconnect() end
     for _, worker in ipairs(workers) do pcall(task.cancel, worker) end
-    if afkInput then
-        pcall(function() afkInput:SendKey(false, Enum.KeyCode.F15, false) end)
-    end
     table.clear(candidates)
     gui:Destroy()
 end
@@ -1025,14 +1017,15 @@ connect(RunService.Heartbeat, function(delta)
     end
     if slowAccumulated < 0.5 then return end
     slowAccumulated = 0
-    guarded("cards", function() cardStep(now) end)
-    guarded("claim", function() claimStep(now) end)
-    guarded("afk", function() afkStep(now, false) end)
     local failed = 0
     for _ in pairs(loadErrors) do failed += 1 end
-    local message = statusText .. "\nAntiAFK · " .. (settings.antiAFK and afkStatus or "tắt")
+    local message = statusText
+    if humanoid and humanoid.MaxHealth > 0 then
+        message ..= string.format("\nHP %.0f%% · %.0f / %.0f", humanoid.Health / humanoid.MaxHealth * 100,
+            humanoid.Health, humanoid.MaxHealth)
+    end
     if failed > 0 then message ..= "\n" .. failed .. " module lỗi hoặc thiếu phụ thuộc" end
-    local noticeKeys = { "teleport", "freeze", "combat", "attack", "skill", "cards", "claim", "rally", "afk" }
+    local noticeKeys = { "recovery", "teleport", "combat", "attack", "skill", "rally" }
     for _, key in ipairs(noticeKeys) do
         if notices[key] then
             message ..= "\n" .. notices[key]
