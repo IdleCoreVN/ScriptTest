@@ -59,7 +59,7 @@ end
 local settings={
     enabled=game.PlaceId==124311609019171,
     combatMode="M1 + skill gốc",targetMode="Boss trước",targetType="Tất cả",followMode="Tự động né đòn",
-    farmRange=350,gather=false,skills=true,continuousM1=true,dodge=true,
+    farmRange=350,gather=false,skills=true,autoAwaken=true,continuousM1=true,dodge=true,
     hoverFarm=false,hoverHeight=8,expandHitbox=false,hitboxScale=1,
     skipBossCutscene=true,freeCamera=true,protectHP=true,behind=true,fly=false,flySpeed=120,
     autoCards=true,preferGems=true,autoReplay=true,
@@ -68,7 +68,7 @@ local settings={
 local telemetry = { presses = 0, releases = 0, skills = 0, observedHPDecrease = 0,
     observedDeaths = 0, tracked = nil, lastHP = nil }
 local nativeUI = {}
-local pursuit,smart,persist,clientInput,cameraGuard={},{},{},{},{}
+local pursuit,smart,persist,clientInput,cameraGuard,awakening={},{},{},{},{},{}
 local overhead, cutscenes = {}, {}
 local powers = { pauseUntil = 0 }
 local automation = { paused = false }
@@ -193,6 +193,7 @@ function ui.update()
     ui.setText("targetStatus",currentTarget and (currentTarget.Name.." · HP "..tostring(math.floor(math.max(0,npcHealth(currentTarget))))) or "Đang tìm mobs / boss")
     ui.setText("characterStatus",nativeUI.characterName or "Đang đọc hotbar")
     ui.setText("skillStatus",smart.status and smart.status() or "Đang chuẩn bị")
+    ui.setText("awakeningStatus",awakening.status or "Đang chờ đầy nộ")
     if humanoid and humanoid.MaxHealth>0 and ui.hp then
         ui.hp:Set(humanoid.Health/humanoid.MaxHealth*100)
         ui.hp:SetText(string.format("%.0f / %.0f",humanoid.Health,humanoid.MaxHealth))
@@ -200,7 +201,7 @@ function ui.update()
     ui.setText("roundStatus",automation.status or "Đang chờ vòng chơi")
     ui.setText("cardStatus",automation.cardStatus or "Chưa có lượt chọn card")
     local status="RightCtrl / nút SONIC: menu · Sau đổi server: "..(persist.available and "tự tiếp tục" or "tùy executor")
-    for _,key in ipairs({"attack","camera","combat","follow","skill","cutscene","automation","ui"}) do
+    for _,key in ipairs({"attack","awakening","camera","combat","follow","skill","cutscene","automation","ui"}) do
         if notices[key] then status..="\n"..tostring(notices[key]);break end
     end
     ui.setText("diagnostic",status)
@@ -247,6 +248,10 @@ local function initializeUI()
     toggle(farm,"skills","Tự dùng skill thông minh","Đọc hotbar hiện tại; ưu tiên AoE, sát thương và cooldown.",function()
         if smart.reset then smart.reset() end
     end)
+    toggle(farm,"autoAwaken","Tự Awakening khi đầy nộ","Chỉ kích hoạt khi đầy 100%; theo điều kiện gốc của nhân vật.",function()
+        if awakening.reset then awakening.reset() end
+    end)
+    ui.awakeningStatus=farm:CreateText({name="Awakening",text="Đang chờ đầy nộ"})
     toggle(farm,"dodge","Né đòn chủ động","Tự lên trên đầu khi có đòn đe dọa; rút cao khi gặp chiêu diện rộng.")
     toggle(farm,"freeCamera","Tự thoát khóa camera","Giữ camera tự do khi farm, kể cả điều khiển cảm ứng Android.")
     toggle(farm,"protectHP","Tự nghỉ hồi HP","Rút khi dưới 35%, quay lại khi đạt 65% HP.")
@@ -310,6 +315,7 @@ local function findPath(path)
     return current
 end
 local dependencies = {
+    Agent = "Client.Features.Agent.AgentController",
     Character = "Client.Features.Character.CharacterController",
     Inputs = "Shared.Network.Inputs",
     Ability = "Client.Features.Ability.AbilityController",
@@ -326,11 +332,12 @@ local dependencies = {
 local adapterSources = {}
 local cacheScan = { running = false, nextAt = 0 }
 local controllerNames = {
-    CharacterController = "Character",
+    AgentController = "Agent", CharacterController = "Character",
     AbilityController = "Ability", WeaponController = "Weapon", HotbarController = "Hotbar",
     CooldownController = "Cooldown", StateController = "State", RunController = "Run",
 }
 local requiredMethods = {
+    Agent = { "CanAwaken", "RequestAwakening" },
     Character = { "SetupCharacterReferences", "CharacterAdded" },
     Ability = { "GetAbilityData", "ActivateAbility", "ReleaseAbility" },
     Weapon = { "CanPlayerAttack", "UpdateWeapon" },
@@ -373,7 +380,7 @@ local function refreshLoadedAdapters()
     local now = os.clock()
     if type(getgc) ~= "function" or cacheScan.disabled or cacheScan.running or now < cacheScan.nextAt then return end
     local needed = not modules.Character or not clientInput.hasNativeAction
-    for _, name in ipairs({ "Inputs", "Ability", "Hotbar", "Cooldown", "State", "Run", "PVERun", "AugmentData" }) do
+    for _, name in ipairs({ "Agent", "Inputs", "Ability", "Hotbar", "Cooldown", "State", "Run", "PVERun", "AugmentData" }) do
         if not modules[name] then needed = true; break end
     end
     if not needed then return end
@@ -708,6 +715,7 @@ local function setCharacter(value)
     if nativeUI.resetCombat then nativeUI.resetCombat() end
     if cameraGuard.release then cameraGuard.release() end
     if clientInput.reset then clientInput.reset() end
+    if awakening.reset then awakening.reset() end
     character = value
     humanoid, root = nil, nil
     currentTarget = nil
@@ -2014,6 +2022,30 @@ do
             automation.status="Đã bấm Replay sau "..(failed and "thua" or "thắng").." · chờ game"
         end
     end
+    function nativeUI.awakeningState()
+        local container=playerGui:FindFirstChild("HUDContainer",true)
+        local bar=container and container:FindFirstChild("AwakeningBar")
+        local button=container and container:FindFirstChild("ActivateButton")
+        if not bar or not button or not visible(bar) or not interactable(button) then return {ready=false,source="HUD"} end
+        local display=bar:FindFirstChild("AwakeningTextDisplay")
+        local label=display and display:FindFirstChild("Text")
+        local ready=label and label:IsA("TextLabel") and visible(label) and label.TextTransparency<0.95
+            and text(label.Text):lower():gsub("%s+"," "):match("^press to awaken!$")~=nil
+        -- Desktop HUD has active effects. Touch HUD omits these effects,
+        -- but also removes the full-meter prompt once Awakening starts.
+        local glow=bar:FindFirstChild("AwakenThunder") or bar:FindFirstChild("EnergyGlow")
+        return {ready=ready==true,active=glow and visible(glow) or false,progress=ready and 100 or nil,button=button,source="HUD"}
+    end
+    function nativeUI.activateAwakening(state,attempt)
+        local current=nativeUI.awakeningState()
+        if not current.ready or current.active or current.button~=state.button then return false end
+        if attempt%2==0 and type(firesignal)=="function" then
+            local ok=pcall(firesignal,current.button.Activated,nil,1)
+            if ok then return true end
+        end
+        return click(current.button,attempt%2==1,0.08)
+    end
+
     function nativeUI.cleanup()
         for _,release in pairs(heldKeys) do pcall(release) end
         table.clear(heldKeys)
@@ -2624,6 +2656,11 @@ local function combatStep(now)
         setAttack(false);releaseSkill();stopMotion();resetRecovery();smart.reset();pursuit.reset()
         statusText="Đang chờ nhân vật";return
     end
+    if awakening.blocking(now) then
+        setAttack(false)
+        if awakening.yieldMotion() then stopMotion() end
+        statusText=awakening.status;return
+    end
     if UserInputService:GetFocusedTextBox() then
         setAttack(false);stopMotion();smart.reset();statusText="Tạm dừng khi nhập văn bản";return
     end
@@ -2665,6 +2702,126 @@ local function combatStep(now)
     statusText=string.format("%s · %s · %d mục tiêu",telemetry.followMode or "Đang bám",currentTarget.Name,count or 0)
 end
 
+-- Use the original controller or the original HUD button only after a
+-- positive full-meter signal. The same button means Simple Domain below 100%.
+do
+    local identity,readySince,preparing
+    local nextPoll,nextAttempt,attempts=0,0,0
+    local holdUntil,requestAt=0,nil
+    local sending,awaitingCast=false,false
+    local generation=0
+    local observedActive=false
+    function awakening.reset()
+        generation+=1
+        identity,readySince,preparing=nil,nil,nil
+        nextPoll,nextAttempt,attempts=0,0,0
+        holdUntil,requestAt=0,nil
+        sending,awaitingCast,observedActive=false,false,false
+        awakening.status="Đang chờ đầy nộ"
+    end
+    function awakening.read()
+        local agent=modules.Agent
+        if agent and type(agent.CurrentAgent)=="string" and type(agent.AgentData)=="table"
+            and agent.AgentData[agent.CurrentAgent] and type(agent.AwakeningProgress)=="number"
+            and agent.AwakeningProgress==agent.AwakeningProgress and math.abs(agent.AwakeningProgress)<math.huge then
+            local progress=agent.AwakeningProgress
+            local ready=progress>=100 and agent.AwakeningActive~=true
+            if ready and type(agent.CanAwaken)=="function" then
+                local ok,allowed=pcall(agent.CanAwaken,agent);ready=ok and allowed==true
+            end
+            return {progress=progress,active=agent.AwakeningActive==true,ready=ready,
+                source="AgentController",agent=agent.CurrentAgent,controller=agent}
+        end
+        return nativeUI.awakeningState and nativeUI.awakeningState() or {ready=false,source="Chưa đọc được HUD"}
+    end
+    function awakening.blocking(now)
+        if not settings.autoAwaken then return false end
+        if preparing or sending or now<holdUntil then return true end
+        if awaitingCast and requestAt and now-requestAt<12 then
+            local camera=Workspace.CurrentCamera
+            if isCasting() or character and character:GetAttribute("CameraCutscene")==true
+                or camera and camera.CameraType==Enum.CameraType.Scriptable then return true end
+        end
+        awaitingCast=false
+        return false
+    end
+    function awakening.yieldMotion()
+        return (sending or awaitingCast) and pursuit.castOwnsMotion and pursuit.castOwnsMotion() or false
+    end
+    function awakening.step(now)
+        if sending or now<nextPoll then return end
+        nextPoll=now+0.1
+        if not settings.autoAwaken then
+            if preparing or awaitingCast then awakening.reset() end
+            awakening.status="Tự Awakening đang tắt";return
+        end
+        local char=player.Character
+        local h=char and char:FindFirstChildOfClass("Humanoid")
+        if not char or not h then preparing=nil;readySince=nil;awakening.status="Chờ nhân vật";return end
+        if automation.paused or nativeUI.overlayBusy or settings.fly or now<powers.pauseUntil
+            or UserInputService:GetFocusedTextBox() then preparing=nil;readySince=nil;return end
+        local state=awakening.read()
+        local key=tostring(char).."|"..tostring(state.agent or state.button or "HUD").."|"..tostring(h.Health<=0)
+        if key~=identity then awakening.reset();identity=key;nextPoll=now+0.1 end
+        telemetry.awakeningProgress=state.progress
+        telemetry.awakeningActive=state.active==true
+        if state.active then
+            if not observedActive and requestAt then telemetry.awakeningConfirmed=(telemetry.awakeningConfirmed or 0)+1 end
+            observedActive=true;preparing=nil;readySince=nil;attempts=0
+            awakening.status="Awakening đang hoạt động";return
+        end
+        observedActive=false
+        if not state.ready then
+            readySince=nil;preparing=nil;attempts=0
+            if state.progress and state.progress<100 then nextAttempt=0 end
+            awakening.status=state.progress and string.format("Nộ %.0f%% / 100%%",state.progress) or "Chờ HUD báo đầy nộ"
+            return
+        end
+        if h.Health<=0 and not state.controller then preparing=nil;awakening.status="Chờ điều kiện hồi sinh gốc";return end
+        readySince=readySince or now
+        if now-readySince<0.3 or now<nextAttempt then return end
+        if attempts>=3 then preparing=nil;awakening.status="Chưa xác nhận · chờ lượt nộ mới";return end
+        if activeSkill or nativeUI.skillBusy and nativeUI.skillBusy(now) then return end
+        if not preparing then
+            setAttack(false)
+            if smart.reset then smart.reset() end
+            preparing=now;awakening.status="Đầy nộ · chuẩn bị Awakening";return
+        end
+        setAttack(false)
+        if now-preparing<0.12 then return end
+        if h.Health>0 and isCasting() then
+            if now-preparing>2 then preparing=nil;nextAttempt=now+0.6 end
+            return
+        end
+        -- Re-read after yielding M1; never use a cached full signal for input.
+        state=awakening.read()
+        if not state.ready or state.active then preparing=nil;readySince=nil;return end
+        local token=generation
+        sending=true;preparing=nil
+        local ok,sent=pcall(function()
+            if state.controller then
+                local agent=state.controller
+                if type(agent.AwakenOverride)=="function" and agent.AwakenOverride() then return true end
+                return agent:RequestAwakening()==true
+            end
+            return nativeUI.activateAwakening and nativeUI.activateAwakening(state,attempts)==true
+        end)
+        if token~=generation then return end
+        sending=false
+        if ok and sent then
+            attempts+=1;nextAttempt=now+3;holdUntil=now+0.8;requestAt=now;awaitingCast=true
+            telemetry.awakeningRequests=(telemetry.awakeningRequests or 0)+1
+            telemetry.awakeningInput=state.source
+            awakening.status="Đã gửi Awakening · chờ game";notices.awakening=nil
+        else
+            attempts+=1;nextAttempt=now+3
+            awakening.status="Chờ điều kiện Awakening gốc"
+            if not ok then notice("awakening",tostring(sent):sub(1,160)) end
+        end
+    end
+    awakening.reset()
+end
+
 -- Read-only observations. Other players can also damage the tracked NPC;
 -- observed HP loss is not attributed to our own requests.
 function telemetry.step()
@@ -2694,7 +2851,7 @@ function telemetry.report()
             hp = npcHealth(currentTarget), maxHP = currentTarget:GetAttribute("NPCMaxHealth"),
             distance = root and part and (part.Position - root.Position).Magnitude or nil }
     end
-    return { version = "SonicPVE-Mobile-v7.1.1", placeId = game.PlaceId, inputProvider = telemetry.inputProvider,
+    return { version = "SonicPVE-Awakening-v7.2", placeId = game.PlaceId, inputProvider = telemetry.inputProvider,
         skillKeyRequests = telemetry.skillKeyRequests or 0, uiCardRequests = telemetry.uiCardRequests or 0,
         uiReplayRequests = telemetry.uiReplayRequests or 0, inputPoint = telemetry.inputPoint,
         uiReplayTransitions = telemetry.uiReplayTransitions or 0, uiReplayOutcome = telemetry.uiReplayOutcome,
@@ -2711,6 +2868,9 @@ function telemetry.report()
         touchEnabled=UserInputService.TouchEnabled,freeCamera=settings.freeCamera,cameraUnlocked=telemetry.cameraUnlocked,
         cameraMode=telemetry.cameraMode,inputRetries=telemetry.inputRetries or 0,inputFeedback=telemetry.inputFeedback,
         m1Started=telemetry.m1Started,replayInput=telemetry.replayInput,lastInputError=telemetry.lastInputError,
+        autoAwaken=settings.autoAwaken,awakeningStatus=awakening.status,awakeningProgress=telemetry.awakeningProgress,
+        awakeningActive=telemetry.awakeningActive,awakeningRequests=telemetry.awakeningRequests or 0,
+        awakeningConfirmed=telemetry.awakeningConfirmed or 0,awakeningInput=telemetry.awakeningInput,
         playerPosition = root and {x=root.Position.X,y=root.Position.Y,z=root.Position.Z},
         hoverError = telemetry.hoverError, hoverRepositions = telemetry.hoverRepositions or 0,
         hoverEnabled = settings.hoverFarm, hoverHeight = settings.hoverHeight,
@@ -2794,6 +2954,7 @@ connect(RunService.Heartbeat, function(delta)
     guarded("cutscene", function() cutscenes.step(now) end)
     guarded("hitbox", function() overhead.hitboxStep(now) end)
     guarded("automation", function() automation.step(now) end)
+    guarded("awakening",function() awakening.step(now) end)
     guarded("powers", function() powers.step(now) end)
     if accumulated >= FARM.interval then
         accumulated = 0
