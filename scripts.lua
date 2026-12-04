@@ -1,6 +1,7 @@
 -- SONIC PVE: single file, native M1, touch/PC inputs and visible-button Replay.
 local source=[========[
 --!nonstrict
+-- SONIC_PVE_PAYLOAD_V1
 -- Luau / LocalScript / StarterPlayer > StarterPlayerScripts
 -- Client adapter for the original Jujutsu Beatdown PvE controllers.
 -- Uses the game's existing Inputs, AbilityController, RunController and Augments.
@@ -56,19 +57,20 @@ local function powerHotkey(key)
     local modifier = POWERS.hotkeyModifier
     return modifier and (modifier.Name:gsub("^Left", ""):gsub("^Right", "") .. "+" .. key) or key
 end
+local gameContext={pve=game.PlaceId==124311609019171}
 local settings={
     enabled=game.PlaceId==124311609019171,
     combatMode="M1 + skill gốc",targetMode="Boss trước",targetType="Tất cả",followMode="Tự động né đòn",
     farmRange=350,gather=false,skills=true,autoAwaken=true,continuousM1=true,dodge=true,
     hoverFarm=false,hoverHeight=8,expandHitbox=false,hitboxScale=1,
     skipBossCutscene=true,freeCamera=true,protectHP=true,behind=true,fly=false,flySpeed=120,
-    autoCards=true,preferGems=true,autoReplay=true,
+    autoCards=true,preferGems=true,autoReplay=true,antiAFK=true,
 }
 
 local telemetry = { presses = 0, releases = 0, skills = 0, observedHPDecrease = 0,
     observedDeaths = 0, tracked = nil, lastHP = nil }
 local nativeUI = {}
-local pursuit,smart,persist,clientInput,cameraGuard,awakening={},{},{},{},{},{}
+local pursuit,smart,persist,clientInput,cameraGuard,awakening,antiAFK={},{},{},{},{},{},{}
 local overhead, cutscenes = {}, {}
 local powers = { pauseUntil = 0 }
 local automation = { paused = false }
@@ -201,7 +203,7 @@ function ui.update()
     ui.setText("roundStatus",automation.status or "Đang chờ vòng chơi")
     ui.setText("cardStatus",automation.cardStatus or "Chưa có lượt chọn card")
     local status="RightCtrl / nút SONIC: menu · Sau đổi server: "..(persist.available and "tự tiếp tục" or "tùy executor")
-    for _,key in ipairs({"attack","awakening","camera","combat","follow","skill","cutscene","automation","ui"}) do
+    for _,key in ipairs({"attack","afk","awakening","camera","combat","follow","skill","cutscene","automation","ui"}) do
         if notices[key] then status..="\n"..tostring(notices[key]);break end
     end
     ui.setText("diagnostic",status)
@@ -211,7 +213,7 @@ local function initializeUI()
     local Rayfield=loadRayfield()
     assert(type(Rayfield)=="table" and type(Rayfield.CreateWindow)=="function","Rayfield Gen2 API không hợp lệ")
     if not alive then return end
-    local window=Rayfield:CreateWindow({name="SONIC PVE",subtitle="Farm mobs & boss",sidebarLayout=true,
+    local window=Rayfield:CreateWindow({name="SONIC PVE",subtitle="v7.3 · Farm mobs & boss",sidebarLayout=true,
         theme="cobalt",showName="SONIC",locale="vi-vn"})
     ui.window=window;ui.rawUnload=window.Unload
     window.Unload=function(self)
@@ -261,6 +263,9 @@ local function initializeUI()
     ui.skillStatus=farm:CreateText({name="Skill",text="Đang chờ"})
     ui.hp=farm:CreateProgress({name="HP",range={0,100},value=100})
     local extra=window:CreateTab({name="Tự động & tiện ích",icon="repeat"})
+    toggle(extra,"antiAFK","Anti AFK","Gửi tín hiệu khi không hoạt động; không click chuột hoặc xoay camera.",function(enabled)
+        if not enabled then antiAFK.release() end
+    end)
     toggle(extra,"autoCards","Tự chọn card","Chọn card từ lượt hiện tại; không mua reroll.")
     toggle(extra,"preferGems","Ưu tiên card tăng thưởng gem","Không có card gem thì ưu tiên tăng tốc dọn quái.")
     toggle(extra,"autoReplay","Replay khi thắng hoặc thua","Chỉ bấm nút Replay trên bảng kết quả gốc; tôn trọng lựa chọn về sảnh.")
@@ -307,13 +312,7 @@ connect(UserInputService.InputBegan, function(input, processed)
 end)
 
 -- Each dependency has an independent timeout so a missing server cannot hang UI.
-local function findPath(path)
-    local current = ReplicatedStorage
-    for segment in path:gmatch("[^.]+") do
-        current = current and current:FindFirstChild(segment)
-    end
-    return current
-end
+
 local dependencies = {
     Agent = "Client.Features.Agent.AgentController",
     Character = "Client.Features.Character.CharacterController",
@@ -354,6 +353,9 @@ local function matchLoadedAdapter(value)
             if type(rawget(value, method)) ~= "function" then return nil end
         end
         -- Ignore controller templates left behind by failed executor requires.
+        if name=="Agent" and (type(rawget(value,"CurrentAgent"))~="string" or type(rawget(value,"AgentData"))~="table"
+            or not rawget(value,"AgentData")[rawget(value,"CurrentAgent")]) then return nil end
+        if name=="Character" and (not player.Character or rawget(value,"Character")~=player.Character) then return nil end
         if name == "Run" and type(rawget(value, "Store")) ~= "table" then return nil end
         if name == "State" and type(rawget(value, "States")) ~= "table" then return nil end
         if name == "Hotbar" and (type(rawget(value, "CurrentHotbar")) ~= "table"
@@ -407,63 +409,16 @@ local function refreshLoadedAdapters()
 end
 
 
-local dependencyWorkers = {}
-local function loadDependency(name, path)
-    if dependencyWorkers[name] then pcall(task.cancel, dependencyWorkers[name]) end
-    loadErrors[name] = nil
-    local deadline = os.clock() + 15
-    local worker = task.defer(function()
-        local instance = findPath(path)
-        while alive and not instance and os.clock() < deadline do
-            task.wait(0.25)
-            instance = findPath(path)
-        end
-        if not alive or modules[name] then return end
-        if not instance or not instance:IsA("ModuleScript") then
-            loadErrors[name] = "Thiếu module " .. path
-            return
-        end
-        local loader = require
-        if type(getrenv) == "function" then
-            local envOK, env = pcall(getrenv)
-            if envOK and type(env) == "table" and type(env.require) == "function" then loader = env.require end
-        end
-        local ok, value = pcall(loader, instance)
-        if alive and not modules[name] then
-            if ok and type(value) == "table" then
-                modules[name], adapterSources[name] = value, "require"
-            else
-                loadErrors[name] = tostring(value):sub(1, 160)
-            end
-        end
-    end)
-    dependencyWorkers[name] = worker
-    table.insert(workers, worker)
-    table.insert(workers, task.delay(15, function()
-        if alive and dependencyWorkers[name] == worker and not modules[name] and not loadErrors[name] then
-            pcall(task.cancel, worker)
-            loadErrors[name] = "Hết thời gian nạp " .. name
-        end
-    end))
-end
+-- Do not require game controllers from the executor. A separate VM can
+-- initialize another copy of their UI/network modules during auto-run.
+-- Cached native tables are optional; the native HUD/input routes remain.
 local function retryDependencies()
     refreshLoadedAdapters()
-    for name, path in pairs(dependencies) do
-        local worker = dependencyWorkers[name]
-        local errorText = loadErrors[name] or ""
-        local permanent = errorText:find("non-RobloxScript", 1, true) or errorText:find("experienced an error while loading", 1, true)
-        if not modules[name] and not permanent and (not worker or coroutine.status(worker) == "dead") then
-            loadDependency(name, path)
-        end
+    for name in pairs(dependencies) do
+        if not modules[name] then loadErrors[name]="Chờ controller game đã nạp · không require lại" end
     end
 end
-powers.reloadAdapters = function()
-    refreshLoadedAdapters()
-    if powers.retryCombat then powers.retryCombat() end
-    for name, path in pairs(dependencies) do
-        if not modules[name] then loadDependency(name, path) end
-    end
-end
+powers.reloadAdapters=retryDependencies
 powers.reloadAdapters()
 
 local function releaseSkill()
@@ -685,6 +640,69 @@ local function setAttack(enabled)
     if inputRoute.name=="Inputs" and modules.State then guarded("state",function()
         if enabled then modules.State:AddClientState("jds") else modules.State:RemoveClientState("jds") end
     end) end
+end
+
+-- React to the engine's idle signal with an unused auxiliary key. No mouse
+-- clicks, character movement, camera writes or game UI callbacks are used.
+do
+    local pending,lastPulse,lastIdle,preferVirtualUser=nil,-math.huge,nil,false
+    local function virtualUserKey()
+        local ok,value=pcall(game.GetService,game,"VirtualUser")
+        if not ok or not value then return false end
+        local sent=pcall(function()
+            value:CaptureController()
+            value:SetKeyDown("0x7E") -- VK_F15; absent from the game's keybinds.
+        end)
+        if not sent then return false end
+        return true,function() value:SetKeyUp("0x7E") end,"VirtualUser F15"
+    end
+    function antiAFK.release()
+        if not pending then return true end
+        local ok=pcall(pending.release)
+        if ok then pending=nil;return true end
+        notice("afk","Anti AFK đang thử nhả phím phụ")
+        return false
+    end
+    function antiAFK.pulse(idleSeconds)
+        if not alive or not settings.antiAFK then return false end
+        if pending then antiAFK.release();return false end
+        local now=os.clock()
+        if now-lastPulse<20 then return false end
+        if type(idleSeconds)=="number" and lastIdle and idleSeconds>lastIdle+10 and now-lastPulse<60 then
+            preferVirtualUser=not preferVirtualUser
+        end
+        lastPulse,lastIdle=now,tonumber(idleSeconds)
+        local ok,release,route
+        if preferVirtualUser then ok,release,route=virtualUserKey() end
+        if not ok then
+            local ran,sent,up=pcall(clientInput.key,Enum.KeyCode.F15)
+            if ran and sent and type(up)=="function" then ok,release,route=true,up,"VirtualInput F15" end
+        end
+        if not ok then ok,release,route=virtualUserKey() end
+        if not ok then
+            notice("afk","Executor chưa gửi được input Anti AFK")
+            telemetry.antiAFKStatus="Input chưa khả dụng";return false
+        end
+        pending={release=release}
+        local owned=pending
+        local tries=0
+        local function finish()
+            if pending~=owned then return end
+            tries+=1
+            if not antiAFK.release() and alive and tries<10 then
+                table.insert(workers,task.delay(0.12,finish))
+            end
+        end
+        table.insert(workers,task.delay(0.08,finish))
+        telemetry.antiAFKRequests=(telemetry.antiAFKRequests or 0)+1
+        telemetry.antiAFKRoute=route
+        telemetry.antiAFKStatus="Đã gửi tín hiệu khi Idled"
+        notices.afk=nil
+        return true
+    end
+    connect(player.Idled,function(seconds)
+        guarded("afk",function() antiAFK.pulse(seconds) end)
+    end)
 end
 
 local function stopMotion()
@@ -2150,7 +2168,7 @@ do
         end
     end
     local function onTrack(model,track)
-        if not settings.skipBossCutscene or Players:GetPlayerFromCharacter(model) then return end
+        if not gameContext.pve or not settings.skipBossCutscene or Players:GetPlayerFromCharacter(model) then return end
         local name=scenes[animationId(track)]
         if not name or active[track] then return end
         active[track]={model=model,name=name,expires=os.clock()+45}
@@ -2604,7 +2622,7 @@ do
         persist.available=false
         if type(queue)~="function" or type(readfile)~="function" or type(writefile)~="function" then return end
         local ok,source=pcall(readfile,sourceFile)
-        if not ok or type(source)~="string" or not source:find("SonicPVE-Consolidated-v7",1,true) then return end
+        if not ok or type(source)~="string" or not source:find("-- SONIC_PVE_PAYLOAD_V1",1,true) then return end
         if not pcall(writefile,stateFile,"on") then return end
         local environment=type(getgenv)=="function" and getgenv() or _G
         if environment.__SonicPVEQueuedJob==game.JobId then persist.available=true;return end
@@ -2616,7 +2634,7 @@ do
                 local ok,enabled=pcall(readfile,"SonicPVE.autoload.enabled")
                 if not ok or enabled~="on" then return end
                 local loaded,source=pcall(readfile,"SonicPVE.autoload.lua")
-                if not loaded or type(source)~="string" then return end
+                if not loaded or type(source)~="string" or not source:find("-- SONIC_PVE_PAYLOAD_V1",1,true) then return end
                 local chunk=loadstring(source,"SonicPVE")
                 if not chunk then return end
                 env.__SonicPVEAutoloadJob=game.JobId
@@ -2650,6 +2668,10 @@ local function continuousAttack(enabled,now)
     end
 end
 local function combatStep(now)
+    if not gameContext.pve then
+        setAttack(false);releaseSkill();stopMotion()
+        statusText="Ngoài map PvE · giữ điều khiển và menu game gốc";return
+    end
     if telemetry.step then telemetry.step() end
     if activeSkill and now>=activeSkill.releaseAt then releaseSkill() end
     if not characterReady() then
@@ -2851,7 +2873,7 @@ function telemetry.report()
             hp = npcHealth(currentTarget), maxHP = currentTarget:GetAttribute("NPCMaxHealth"),
             distance = root and part and (part.Position - root.Position).Magnitude or nil }
     end
-    return { version = "SonicPVE-Awakening-v7.2", placeId = game.PlaceId, inputProvider = telemetry.inputProvider,
+    return { version = "SonicPVE-AntiAFK-v7.3", placeId = game.PlaceId, inputProvider = telemetry.inputProvider,
         skillKeyRequests = telemetry.skillKeyRequests or 0, uiCardRequests = telemetry.uiCardRequests or 0,
         uiReplayRequests = telemetry.uiReplayRequests or 0, inputPoint = telemetry.inputPoint,
         uiReplayTransitions = telemetry.uiReplayTransitions or 0, uiReplayOutcome = telemetry.uiReplayOutcome,
@@ -2868,6 +2890,8 @@ function telemetry.report()
         touchEnabled=UserInputService.TouchEnabled,freeCamera=settings.freeCamera,cameraUnlocked=telemetry.cameraUnlocked,
         cameraMode=telemetry.cameraMode,inputRetries=telemetry.inputRetries or 0,inputFeedback=telemetry.inputFeedback,
         m1Started=telemetry.m1Started,replayInput=telemetry.replayInput,lastInputError=telemetry.lastInputError,
+        antiAFK=settings.antiAFK,antiAFKRequests=telemetry.antiAFKRequests or 0,
+        antiAFKRoute=telemetry.antiAFKRoute,antiAFKStatus=telemetry.antiAFKStatus,inPVE=gameContext.pve,
         autoAwaken=settings.autoAwaken,awakeningStatus=awakening.status,awakeningProgress=telemetry.awakeningProgress,
         awakeningActive=telemetry.awakeningActive,awakeningRequests=telemetry.awakeningRequests or 0,
         awakeningConfirmed=telemetry.awakeningConfirmed or 0,awakeningInput=telemetry.awakeningInput,
@@ -2905,6 +2929,7 @@ local function cleanup()
     if not alive then return end
     alive = false
     pcall(RunService.UnbindFromRenderStep,RunService,"SonicPVEFreeCamera")
+    if antiAFK.release then antiAFK.release() end
     if cameraGuard.release then cameraGuard.release() end
     if cutscenes.cleanup then cutscenes.cleanup() end
     if overhead.restoreHitboxes then overhead.restoreHitboxes() end
@@ -2936,7 +2961,7 @@ connect(RunService.RenderStepped, function()
 end)
 
 RunService:BindToRenderStep("SonicPVEFreeCamera",Enum.RenderPriority.Camera.Value+3,function()
-    if alive and ui.ready then guarded("camera",function() cameraGuard.step(os.clock()) end) end
+    if alive and ui.ready and gameContext.pve then guarded("camera",function() cameraGuard.step(os.clock()) end) end
 end)
 local accumulated = 0
 local slowAccumulated = 0
@@ -2951,10 +2976,12 @@ connect(RunService.Heartbeat, function(delta)
         nextAdapterRetry = now + 5
         guarded("adapters", retryDependencies)
     end
-    guarded("cutscene", function() cutscenes.step(now) end)
-    guarded("hitbox", function() overhead.hitboxStep(now) end)
-    guarded("automation", function() automation.step(now) end)
-    guarded("awakening",function() awakening.step(now) end)
+    if gameContext.pve then
+        guarded("cutscene", function() cutscenes.step(now) end)
+        guarded("hitbox", function() overhead.hitboxStep(now) end)
+        guarded("automation", function() automation.step(now) end)
+        guarded("awakening",function() awakening.step(now) end)
+    end
     guarded("powers", function() powers.step(now) end)
     if accumulated >= FARM.interval then
         accumulated = 0
