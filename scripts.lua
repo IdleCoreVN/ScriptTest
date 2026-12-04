@@ -4,6 +4,8 @@
 -- The inspected copy contains no server scripts. Damage, NPC AI, rewards and
 -- movement acceptance require the original server. Freeze has no client endpoint.
 -- Existing copy errors include ByteNet.dataTypes.nothing and CameraModule.Popper.
+-- v2: ground-checked rear teleports, stable targeting and AoE skill selection.
+-- Kill Aura uses the existing M1/ability controllers and their server cooldowns.
 -- AntiAFK uses CreateVirtualInput when available. Idle disconnect prevention
 -- remains unverified. This file does not persist across a teleport by itself.
 
@@ -30,10 +32,20 @@ local PRESETS = {
     { radius = 260, speed = 48, height = 46, interval = 0.06 },
     { radius = 320, speed = 56, height = 54, interval = 0.05 },
 }
+local TELEPORT = {
+    interval = 0.3,
+    followDistance = 2.5,
+    minimumDistance = 4.5,
+    maximumDistance = 14,
+    targetTurnCosine = math.cos(math.rad(25)),
+    angles = { 0, math.rad(25), math.rad(-25) },
+}
 local settings = {
     level = 2,
     enabled = true,
-    gather = true,
+    gather = false,
+    aura = true,
+    targetMode = "Đám đông",
     attack = true,
     skills = true,
     dodge = true,
@@ -57,6 +69,8 @@ local rallyPoint, currentTarget
 local heldAttack = false
 local activeSkill
 local lastSkillAt = 0
+local lastSkillAttemptAt = -math.huge
+local skillRetryAt = {}
 local lastCardAttempt = 0
 local lastClaimAttempt = -math.huge
 local claimAttempts = 0
@@ -65,11 +79,20 @@ local lastPveSeen = 0
 local gatherTarget, gatherUntil, nextGatherAt
 local lured = setmetatable({}, { __mode = "k" })
 local retreating = false
+local teleportTarget, lastTeleportPosition, lastTargetPosition, lastTargetForward
+local lastTeleportAt = -math.huge
+local lastTeleportSucceededAt = -math.huge
 local afkInput
 local lastInputAt = os.clock()
 local nextAFKAt = os.clock() + 90
 local afkStatus = "đang kiểm tra API"
 local statusText = "Đang nạp adapter của map"
+
+local function resetTeleport()
+    teleportTarget, lastTeleportPosition, lastTargetPosition, lastTargetForward = nil, nil, nil, nil
+    lastTeleportAt = -math.huge
+    lastTeleportSucceededAt = -math.huge
+end
 
 local function connect(signal, callback)
     local connection = signal:Connect(callback)
@@ -235,13 +258,16 @@ local function toggle(key, label)
     table.insert(refreshButtons, refresh)
     connect(button.Activated, function()
         settings[key] = not settings[key]
-        if key == "enabled" or key == "gather" then
+        if key == "gather" and settings.gather then settings.behind = false end
+        if key == "behind" and settings.behind then settings.gather = false end
+        if key == "enabled" or key == "gather" or key == "behind" then
             rallyPoint = root and root.Position or nil
             gatherTarget = nil
             nextGatherAt = nil
             table.clear(lured)
+            resetTeleport()
         end
-        refresh()
+        for _, update in ipairs(refreshButtons) do update() end
     end)
     refresh()
 end
@@ -276,6 +302,7 @@ local function dropdown(key, label, values)
         decorateButton(option)
         connect(option.Activated, function()
             settings[key] = value
+            if key == "targetMode" then currentTarget = nil end
             options.Visible = false
             refresh()
         end)
@@ -285,12 +312,14 @@ local function dropdown(key, label, values)
 end
 
 toggle("enabled", "Tự động PvE")
+toggle("aura", "Kill Aura · M1 + skill")
 dropdown("level", "Mức hoạt động · Lv", { 1, 2, 3, 4, 5 })
+dropdown("targetMode", "Chọn mục tiêu", { "Đám đông", "Boss trước", "Máu thấp" })
+toggle("behind", "Teleport sau lưng mob / boss")
 toggle("gather", "Dẫn quái về điểm tập kết")
 toggle("attack", "M1 / đánh thường")
 toggle("skills", "Dùng skill theo cooldown")
 toggle("dodge", "Né khi NPC ra chiêu")
-toggle("behind", "Giữ vị trí sau lưng")
 toggle("retreat", "Bay lên khi hết skill")
 toggle("cards", "Tự chọn thẻ")
 dropdown("cardMode", "Ưu tiên thẻ", { "Gem trước", "Sinh tồn", "Sát thương" })
@@ -312,6 +341,7 @@ connect(rally.Activated, function()
     rallyPoint = root and root.Position or nil
     gatherTarget = nil
     nextGatherAt = nil
+    resetTeleport()
     table.clear(lured)
     notice("rally", "Đã cập nhật điểm tập kết")
 end)
@@ -429,10 +459,13 @@ local function setCharacter(value)
     setAttack(false)
     releaseSkill()
     stopMotion()
+    table.clear(skillRetryAt)
+    lastSkillAttemptAt = -math.huge
     character = value
     humanoid, root = nil, nil
     rallyPoint, currentTarget, gatherTarget = nil, nil, nil
     nextGatherAt = nil
+    resetTeleport()
     table.clear(lured)
 end
 connect(player.CharacterAdded, setCharacter)
@@ -452,13 +485,16 @@ local function characterReady()
     rallyPoint = rallyPoint or root.Position
     return true
 end
-local function npcAlive(model)
-    if not model:IsDescendantOf(Workspace) or Players:GetPlayerFromCharacter(model) then return false end
-    if model:GetAttribute("NPCBurrowed") or model:GetAttribute("Ragdoll") then return false end
+local function npcHealth(model)
     local health = model:GetAttribute("NPCHealth")
     local npcHumanoid = model:FindFirstChildOfClass("Humanoid")
     if type(health) ~= "number" then health = npcHumanoid and npcHumanoid.Health or 0 end
-    return health > 0
+    return health
+end
+local function npcAlive(model)
+    if not model:IsDescendantOf(Workspace) or Players:GetPlayerFromCharacter(model) then return false end
+    if model:GetAttribute("NPCBurrowed") then return false end
+    return npcHealth(model) > 0
 end
 local function npcRoot(model)
     local part = model.PrimaryPart or model:FindFirstChild("HumanoidRootPart")
@@ -480,6 +516,9 @@ local function selectTarget(preset, now)
     local gatherBest, gatherDistance = nil, 0
     local runState = modules.Run and modules.Run.Store and modules.Run.Store:GetState()
     local snapshot = runState and runState.snapshot
+    local eligible = {}
+    local locked = false
+    local origin = settings.behind and root.Position or rallyPoint
     for model in pairs(candidates) do
         if not model:IsDescendantOf(Workspace) then
             candidates[model] = nil
@@ -488,16 +527,40 @@ local function selectTarget(preset, now)
         if not npcAlive(model) then continue end
         local part = npcRoot(model)
         if not part then continue end
-        local distance = (part.Position - rallyPoint).Magnitude
+        local distance = (part.Position - origin).Magnitude
         if distance > preset.radius then continue end
         local npcRunId = model:GetAttribute("NPCRunId")
         if snapshot and npcRunId and snapshot.runId ~= npcRunId then continue end
         count += 1
         local score = (part.Position - root.Position).Magnitude
-        if model == currentTarget then score -= 5 end
+        if model == currentTarget then locked = true end
+        table.insert(eligible, { model = model, part = part, distance = score })
         if score < bestDistance then best, bestDistance = model, score end
         if distance > 22 and distance > gatherDistance and (lured[model] or 0) <= now then
             gatherBest, gatherDistance = model, distance
+        end
+    end
+    if locked then
+        best = currentTarget
+    elseif settings.aura and #eligible > 0 then
+        table.sort(eligible, function(a, b) return a.distance < b.distance end)
+        local bestScore = -math.huge
+        -- A bounded set of nearby centers avoids an unbounded all-pairs scan.
+        for index = 1, math.min(32, #eligible) do
+            local entry = eligible[index]
+            local score = -entry.distance * 0.1
+            if settings.targetMode == "Máu thấp" then
+                score -= npcHealth(entry.model)
+            elseif settings.targetMode == "Boss trước" then
+                if entry.model:GetAttribute("NPCBossTitle") or entry.model:GetAttribute("NPCBossPhase") then
+                    score += 10000
+                end
+            else
+                for _, neighbor in ipairs(eligible) do
+                    if (neighbor.part.Position - entry.part.Position).Magnitude <= 22 then score += 100 end
+                end
+            end
+            if score > bestScore then best, bestScore = entry.model, score end
         end
     end
     if settings.gather and (not nextGatherAt or now >= nextGatherAt) and not gatherTarget and gatherBest then
@@ -551,15 +614,94 @@ local function moveTo(position, face, preset)
     end
 end
 
+local groundParams = RaycastParams.new()
+groundParams.FilterType = Enum.RaycastFilterType.Exclude
+groundParams.RespectCanCollide = true
+local spaceParams = OverlapParams.new()
+spaceParams.FilterType = Enum.RaycastFilterType.Exclude
+spaceParams.RespectCanCollide = true
+spaceParams.MaxParts = 1
+
+local function flatForward(part)
+    local forward = Vector3.new(part.CFrame.LookVector.X, 0, part.CFrame.LookVector.Z)
+    return forward.Magnitude > 0.01 and forward.Unit or Vector3.new(0, 0, -1)
+end
+local function rearDistance(model, part)
+    local hurtbox = model:FindFirstChild("NPCHurtbox", true)
+    local depth = hurtbox and hurtbox:IsA("BasePart") and hurtbox.Size.Z or part.Size.Z
+    return math.clamp(depth * 0.5 + root.Size.Z * 0.5 + 2,
+        TELEPORT.minimumDistance, TELEPORT.maximumDistance)
+end
+local function behindDestination(model, part)
+    local forward = flatForward(part)
+    local distance = rearDistance(model, part)
+    local excluded = { character, model }
+    local living = Workspace:FindFirstChild("Living")
+    if living then table.insert(excluded, living) end
+    for other in pairs(candidates) do
+        if other ~= model and other.Parent then table.insert(excluded, other) end
+    end
+    groundParams.FilterDescendantsInstances = excluded
+    spaceParams.FilterDescendantsInstances = excluded
+    groundParams.CollisionGroup = root.CollisionGroup
+    spaceParams.CollisionGroup = root.CollisionGroup
+    local standingHeight = humanoid.HipHeight + root.Size.Y * 0.5
+    if humanoid.RigType == Enum.HumanoidRigType.R6 then standingHeight += 2 end
+    local clearance = Vector3.new(math.max(2.8, root.Size.X + 0.8),
+        math.max(3.5, standingHeight * 2 - 0.4), math.max(2, root.Size.Z + 0.8))
+    for _, angle in ipairs(TELEPORT.angles) do
+        local rear = CFrame.Angles(0, angle, 0):VectorToWorldSpace(-forward)
+        local point = part.Position + rear * distance
+        local rayHeight = math.max(8, part.Size.Y * 0.5 + 2)
+        local rayDepth = math.max(32, part.Size.Y + standingHeight + 16)
+        local ground = Workspace:Raycast(point + Vector3.new(0, rayHeight, 0), Vector3.new(0, -rayDepth, 0), groundParams)
+        if not ground or ground.Normal.Y < 0.55 or ground.Position.Y > part.Position.Y + 1 then continue end
+        local position = Vector3.new(point.X, ground.Position.Y + standingHeight + 0.1, point.Z)
+        local frame = CFrame.lookAt(position, Vector3.new(part.Position.X, position.Y, part.Position.Z))
+        if #Workspace:GetPartBoundsInBox(frame, clearance, spaceParams) == 0 then return frame end
+    end
+    return nil
+end
+local function teleportBehind(model, part, now)
+    if now - lastTeleportAt < TELEPORT.interval then return false end
+    local forward = flatForward(part)
+    local changed = teleportTarget ~= model
+    local moved = not lastTargetPosition or (part.Position - lastTargetPosition).Magnitude > TELEPORT.followDistance
+    local displaced = not lastTeleportPosition or (root.Position - lastTeleportPosition).Magnitude > TELEPORT.followDistance
+    local turned = not lastTargetForward or forward:Dot(lastTargetForward) < TELEPORT.targetTurnCosine
+    local toward = Vector3.new(part.Position.X - root.Position.X, 0, part.Position.Z - root.Position.Z)
+    local facing = toward.Magnitude > 0.01 and flatForward(root):Dot(toward.Unit) > 0.85
+    if not (changed or moved or displaced or turned or not facing) then return true end
+    lastTeleportAt = now
+    local frame = behindDestination(model, part)
+    if not frame then
+        notice("teleport", "Chưa có vị trí sau lưng đủ sàn và khoảng trống")
+        return false
+    end
+    stopMotion()
+    humanoid:Move(Vector3.zero)
+    local rootOffset = character:GetPivot():ToObjectSpace(root.CFrame)
+    character:PivotTo(frame * rootOffset:Inverse())
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    teleportTarget = model
+    lastTeleportPosition = frame.Position
+    lastTargetPosition = part.Position
+    lastTargetForward = forward
+    lastTeleportSucceededAt = now
+    notices.teleport = nil
+    return true
+end
+
 local function skillAvailability()
     if not modules.Hotbar or not modules.Ability or not modules.Cooldown then return {}, 0 end
     local ready, total = {}, 0
     for index, slot in ipairs(modules.Hotbar.CurrentHotbar or {}) do
         if index > 10 then break end
         if slot.Type ~= "Skill" or slot.Locked then continue end
-        total += 1
         local data = modules.Ability:GetAbilityData(slot.Name)
         if not data then continue end
+        total += 1
         local hotbar = slot.Settings or data.HotbarSettings or {}
         local cooldown = data.CooldownName or slot.Name
         local charges = 1
@@ -573,18 +715,42 @@ local function skillAvailability()
         else
             blocked = modules.Cooldown:Check(cooldown)
         end
-        if not blocked then table.insert(ready, { index = index, name = slot.Name }) end
+        if not blocked then table.insert(ready, { index = index, name = slot.Name, data = data }) end
     end
     return ready, total
 end
 local function isCasting()
-    return activeSkill ~= nil or (modules.State and modules.State:GetState("cst"))
+    return activeSkill ~= nil or (modules.State and (modules.State:GetState("cst") or modules.State:GetState("hld")))
 end
 local PASSIVE_ACTIONS = { Idle = true, Run = true, Walk = true, Block = true,
     Stun = true, Spawn = true, Death = true, Dead = true }
 local function npcThreat(model)
     local action = model:GetAttribute("NPCActionAnimation")
     return type(action) == "string" and action ~= "" and not PASSIVE_ACTIONS[action]
+end
+local function chooseCombatSkill(ready, danger, now)
+    local best, bestScore = nil, -math.huge
+    for _, entry in ipairs(ready) do
+        local data = entry.data
+        if (skillRetryAt[entry.name] or 0) > now then continue end
+        if data.CounterDuration and not danger then continue end
+        local pve = data.PvE or {}
+        local radius = tonumber(pve.Radius) or 0
+        local hits = 1
+        if radius > 0 then
+            hits = 0
+            for model in pairs(candidates) do
+                local part = npcRoot(model)
+                if part and npcAlive(model) and (part.Position - root.Position).Magnitude <= radius then hits += 1 end
+            end
+            hits = math.max(1, hits)
+        end
+        local damage = tonumber(pve.Damage or data.Damage or data.RedRectangleDamage or data.FinisherDamage) or 1
+        local windup = tonumber(data.ChargeTime or data.HoldTime) or 0.2
+        local score = damage * hits / math.max(0.4, windup + 0.3)
+        if score > bestScore then best, bestScore = entry, score end
+    end
+    return best
 end
 local function combatStep(now)
     if activeSkill and now >= activeSkill.releaseAt then releaseSkill() end
@@ -597,7 +763,9 @@ local function combatStep(now)
     end
     local preset = PRESETS[settings.level]
     local count
+    local previousTarget = currentTarget
     currentTarget, count = selectTarget(preset, now)
+    if previousTarget ~= currentTarget then setAttack(false) end
     if not currentTarget then
         setAttack(false)
         releaseSkill()
@@ -611,9 +779,9 @@ local function combatStep(now)
     local targetPosition = targetRoot.Position
     local ready, totalSkills = skillAvailability()
     local casting = isCasting()
-    local cooldownRetreat = settings.retreat and settings.skills and totalSkills > 0 and #ready == 0 and not casting
+    local cooldownRetreat = settings.aura and settings.retreat and settings.skills and totalSkills > 0 and #ready == 0 and not casting
     if retreating then
-        cooldownRetreat = settings.retreat and settings.skills and totalSkills > 0 and #ready == 0
+        cooldownRetreat = settings.aura and settings.retreat and settings.skills and totalSkills > 0 and #ready == 0
     end
     local danger
     if settings.dodge then
@@ -630,40 +798,68 @@ local function combatStep(now)
         local offset = root.Position - targetPosition
         desired = targetPosition + (offset.Magnitude > 0.1 and offset.Unit or Vector3.zAxis) * 5
     end
-    local phase = "Đánh " .. currentTarget.Name
-    retreating = cooldownRetreat or danger ~= nil
+    local phase = (settings.aura and "Kill Aura · " or "Theo mục tiêu · ") .. currentTarget.Name
+    local canAttack = true
+    -- Rear teleport handles directional attacks without repeatedly flying away.
+    retreating = cooldownRetreat or (danger ~= nil and not settings.behind)
     if retreating then
-        desired = Vector3.new(rallyPoint.X, math.max(rallyPoint.Y, targetPosition.Y) + preset.height, rallyPoint.Z)
+        local anchor = settings.behind and targetPosition or rallyPoint
+        desired = Vector3.new(anchor.X, math.max(anchor.Y, targetPosition.Y) + preset.height, anchor.Z)
         phase = danger and "Né chiêu · " .. danger.Name or "Trên cao · chờ cooldown"
+        canAttack = false
         setAttack(false)
     elseif gatherTarget and settings.gather then
         local part = npcRoot(gatherTarget)
         if part then desired = part.Position - part.CFrame.LookVector * 8 end
         phase = "Dẫn quái · " .. gatherTarget.Name
+        canAttack = false
         setAttack(false)
     elseif settings.gather and nextGatherAt and now < nextGatherAt and (root.Position - rallyPoint).Magnitude > 12 then
         desired = rallyPoint
         phase = "Về điểm tập kết"
+        canAttack = false
         setAttack(false)
     end
-    if not casting or retreating then moveTo(desired, targetPosition, preset) end
-    local inRange = (root.Position - targetPosition).Magnitude <= 9
-    if not retreating and phase:sub(1, #"Đánh") == "Đánh" then
-        if settings.skills and #ready > 0 and not casting and inRange and now - lastSkillAt > 0.7 then
+    if not casting then
+        if settings.behind and not retreating then
+            teleportBehind(currentTarget, targetRoot, now)
+        else
+            moveTo(desired, targetPosition, preset)
+        end
+    end
+    local range = settings.behind and math.max(9, rearDistance(currentTarget, targetRoot) + 2) or 9
+    local inRange = (root.Position - targetPosition).Magnitude <= range
+    if settings.behind then
+        local offset = Vector3.new(root.Position.X - targetPosition.X, 0, root.Position.Z - targetPosition.Z)
+        inRange = inRange and offset.Magnitude > 0.1 and offset.Unit:Dot(flatForward(targetRoot)) < -0.35
+        -- Let contact state catch up before choosing a ground/air attack variant.
+        if now - lastTeleportSucceededAt < 0.1 then canAttack = false end
+    end
+    if canAttack and settings.aura then
+        local slot = settings.skills and chooseCombatSkill(ready, danger, now) or nil
+        if slot and not casting and inRange and now - lastSkillAt > 0.7 and now - lastSkillAttemptAt > 0.25 then
             setAttack(false)
-            local slot = ready[1]
+            -- Own movement constraints must release before skill-owned movers start.
+            stopMotion()
             local camera = Workspace.CurrentCamera
             if camera and (targetPosition - camera.CFrame.Position).Magnitude > 0.1 then
                 camera.CFrame = CFrame.lookAt(camera.CFrame.Position, targetPosition)
             end
+            lastSkillAttemptAt = now
             local activated = modules.Ability:ActivateAbility(slot.name)
             if activated then
-                activeSkill = { name = slot.name, releaseAt = now + 0.4 }
+                local holdTime = tonumber(slot.data.ChargeTime or slot.data.HoldTime) or 0.4
+                activeSkill = { name = slot.name, releaseAt = now + math.clamp(holdTime, 0.2, 3) }
                 lastSkillAt = now
+                skillRetryAt[slot.name] = nil
+            else
+                skillRetryAt[slot.name] = now + 1.2
             end
         else
             setAttack(settings.attack and inRange and not casting)
         end
+    else
+        setAttack(false)
     end
     statusText = string.format("%s · %d NPC · Lv %d", phase, count, settings.level)
 end
@@ -672,7 +868,7 @@ end
 -- Combat scores are a configurable heuristic, not a universal optimal build.
 local EFFECT_SCORES = {
     VampiricTechnique = 70, SecondChance = 66, Culling = 60,
-    CursedEcho = 57, ChainExorcism = 54, DontMove = 45,
+    CursedEcho = 57, ChainExorcism = 54, CursedFinisher = 65, DontMove = 45,
     ExorcistsRhythm = 49, LimitBreak = 48, SecondWind = 42,
 }
 local function indexData()
@@ -836,7 +1032,7 @@ connect(RunService.Heartbeat, function(delta)
     for _ in pairs(loadErrors) do failed += 1 end
     local message = statusText .. "\nAntiAFK · " .. (settings.antiAFK and afkStatus or "tắt")
     if failed > 0 then message ..= "\n" .. failed .. " module lỗi hoặc thiếu phụ thuộc" end
-    local noticeKeys = { "freeze", "combat", "attack", "skill", "cards", "claim", "rally", "afk" }
+    local noticeKeys = { "teleport", "freeze", "combat", "attack", "skill", "cards", "claim", "rally", "afk" }
     for _, key in ipairs(noticeKeys) do
         if notices[key] then
             message ..= "\n" .. notices[key]
