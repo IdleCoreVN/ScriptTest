@@ -4,7 +4,9 @@
 -- The inspected copy contains no server scripts. Damage, regeneration and
 -- movement acceptance require the original server.
 -- Existing copy errors include ByteNet.dataTypes.nothing and CameraModule.Popper.
--- v3: mob/boss farming with emergency recovery below 30%, resume at 60%.
+-- v4: player flight/blink, aura, ranged M1 and optional PlayerAbilityKit bridge.
+-- Without that server bridge, aura uses the game's normal M1 at melee range;
+-- ranged damage and direct NPC pulling remain server-controlled.
 -- Farm uses the existing M1/ability controllers and their server cooldowns.
 -- Health is read from the game. Recovery waits for server-side healing.
 
@@ -13,6 +15,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
 local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
 local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
@@ -45,6 +48,21 @@ local RECOVERY = {
     retryInterval = 0.5,
     displacement = 8,
 }
+local POWERS = {
+    -- Modifier avoids colliding with the game's normal F/R/G/T combat inputs.
+    -- Set nil to use unmodified keys instead.
+    hotkeyModifier = Enum.KeyCode.LeftAlt,
+    flySpeed = 120,
+    blinkDistance = 40,
+    blinkCooldown = 2,
+    inputRate = 12,
+    meleeAuraRadius = 9,
+    manualPause = 1.2,
+}
+local function powerHotkey(key)
+    local modifier = POWERS.hotkeyModifier
+    return modifier and (modifier.Name:gsub("^Left", ""):gsub("^Right", "") .. "+" .. key) or key
+end
 local settings = {
     level = 2,
     enabled = true,
@@ -55,7 +73,12 @@ local settings = {
     dodge = true,
     behind = true,
     retreat = true,
+    aura = false,
+    fly = false,
+    ranged = false,
+    flySpeed = 120,
 }
+local powers = { pauseUntil = 0 }
 local alive = true
 local connections = {}
 local workers = {}
@@ -164,7 +187,7 @@ local header = create("TextLabel", panel, {
     BackgroundTransparency = 1,
     Position = UDim2.fromOffset(16, 10),
     Size = UDim2.new(1, -100, 0, 28),
-    Text = "SONIC · FARM",
+    Text = "SONIC · PVE",
     Font = Enum.Font.GothamBold,
     TextSize = 18,
     TextColor3 = palette.text,
@@ -234,6 +257,9 @@ local reopen = create("TextButton", gui, {
 create("UICorner", reopen, { CornerRadius = UDim.new(0, 10) })
 local rowOrder = 0
 local refreshButtons = {}
+local function refreshControls()
+    for _, update in ipairs(refreshButtons) do update() end
+end
 local function rowButton(parent, name, text)
     return create("TextButton", parent, {
         Name = name,
@@ -266,6 +292,7 @@ local function toggle(key, label)
         settings[key] = not settings[key]
         if key == "gather" and settings.gather then settings.behind = false end
         if key == "behind" and settings.behind then settings.gather = false end
+        if key == "fly" and powers.setFlight then powers.setFlight(settings.fly) end
         if key == "enabled" or key == "gather" or key == "behind" then
             rallyPoint = root and root.Position or nil
             gatherTarget = nil
@@ -273,7 +300,7 @@ local function toggle(key, label)
             table.clear(lured)
             resetTeleport()
         end
-        for _, update in ipairs(refreshButtons) do update() end
+        refreshControls()
     end)
     refresh()
 end
@@ -338,6 +365,29 @@ toggle("attack", "M1 / đánh thường")
 toggle("skills", "Dùng skill theo cooldown")
 toggle("dodge", "Né khi NPC ra chiêu")
 toggle("retreat", "Bay lên khi hết skill")
+toggle("aura", "Aura · tự đánh quái ở gần [" .. powerHotkey("R") .. "]")
+toggle("ranged", "M1 tầm xa · cần server kỹ năng")
+toggle("fly", "Bay tự do [" .. powerHotkey("F") .. "] · tạm ngưng farm")
+dropdown("flySpeed", "Tốc độ bay · studs/s", { 60, 120, 180 })
+local function actionButton(name, label, callback)
+    rowOrder += 1
+    local button = rowButton(body, name, label)
+    button.LayoutOrder = rowOrder
+    decorateButton(button)
+    connect(button.Activated, callback)
+end
+actionButton("PullNPCs", "Hút quái [" .. powerHotkey("G") .. "] · cần server kỹ năng", function()
+    if powers.pull then powers.pull() end
+end)
+actionButton("Blink", "Dịch chuyển theo hướng nhìn [" .. powerHotkey("T") .. "]", function()
+    if powers.blink then powers.blink() end
+end)
+actionButton("RangedStrike", "Đánh M1 tầm xa · cần server kỹ năng", function()
+    if powers.strike then powers.strike() end
+end)
+actionButton("ReloadAdapter", "Thử nạp lại adapter của game", function()
+    if powers.reloadAdapters then powers.reloadAdapters() end
+end)
 rowOrder += 1
 local rally = rowButton(body, "Rally", "Đặt điểm tập kết tại vị trí hiện tại")
 rally.LayoutOrder = rowOrder
@@ -376,10 +426,33 @@ end
 connect(minimize.Activated, function() showPanel(false) end)
 connect(reopen.Activated, function() showPanel(true) end)
 connect(UserInputService.InputBegan, function(input, processed)
-    if not processed and input.KeyCode == Enum.KeyCode.RightControl then
+    if not processed and not UserInputService:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.RightControl then
         showPanel(not panel.Visible)
     end
 end)
+do
+    local dragging, dragOrigin, panelOrigin, startPosition
+    header.Active = true
+    connect(header.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragOrigin, panelOrigin = input, input.Position, panel.AbsolutePosition
+            startPosition = panel.Position
+        end
+    end)
+    connect(UserInputService.InputEnded, function(input)
+        if input == dragging or input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = nil end
+    end)
+    connect(UserInputService.InputChanged, function(input)
+        if not dragging or not Workspace.CurrentCamera then return end
+        if input ~= dragging and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+        local delta = input.Position - dragOrigin
+        local size, viewport = panel.AbsoluteSize, Workspace.CurrentCamera.ViewportSize
+        local x = math.clamp(panelOrigin.X + delta.X, 4, math.max(4, viewport.X - size.X - 4))
+        local y = math.clamp(panelOrigin.Y + delta.Y, 4, math.max(4, viewport.Y - size.Y - 4))
+        panel.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + x - panelOrigin.X,
+            startPosition.Y.Scale, startPosition.Y.Offset + y - panelOrigin.Y)
+    end)
+end
 
 -- Each dependency has an independent timeout so a missing server cannot hang UI.
 local function findPath(path)
@@ -397,9 +470,18 @@ local dependencies = {
     State = "Client.Features.State.StateController",
     Run = "PlaceClient.Features.RunController",
 }
-for name, path in pairs(dependencies) do
+local dependencyWorkers = {}
+local function loadDependency(name, path)
+    if dependencyWorkers[name] then pcall(task.cancel, dependencyWorkers[name]) end
+    loadErrors[name] = nil
+    local deadline = os.clock() + 15
     local worker = task.defer(function()
         local instance = findPath(path)
+        while alive and not instance and os.clock() < deadline do
+            task.wait(0.25)
+            instance = findPath(path)
+        end
+        if not alive then return end
         if not instance or not instance:IsA("ModuleScript") then
             loadErrors[name] = "Thiếu module " .. path
             return
@@ -413,14 +495,21 @@ for name, path in pairs(dependencies) do
             end
         end
     end)
+    dependencyWorkers[name] = worker
     table.insert(workers, worker)
     table.insert(workers, task.delay(15, function()
-        if alive and not modules[name] and not loadErrors[name] then
+        if alive and dependencyWorkers[name] == worker and not modules[name] and not loadErrors[name] then
             pcall(task.cancel, worker)
             loadErrors[name] = "Hết thời gian nạp " .. name
         end
     end))
 end
+powers.reloadAdapters = function()
+    for name, path in pairs(dependencies) do
+        if not modules[name] then loadDependency(name, path) end
+    end
+end
+powers.reloadAdapters()
 
 local function releaseSkill()
     if activeSkill and modules.Ability then
@@ -430,17 +519,25 @@ local function releaseSkill()
 end
 local function setAttack(enabled)
     if heldAttack == enabled then return end
-    if not modules.Inputs or not modules.State then return end
+    if not modules.Inputs or not modules.Inputs.Attack or type(modules.Inputs.Attack.send) ~= "function" then
+        if enabled then notice("attack", "M1 chờ adapter Inputs của game")
+        else heldAttack = false end
+        return
+    end
     local ok = guarded("attack", function()
         modules.Inputs.Attack.send({ enable = enabled,
             air = enabled and humanoid and humanoid.FloorMaterial == Enum.Material.Air or nil })
+    end)
+    -- Track the actual send independently of cosmetic/local state changes.
+    -- Otherwise AddClientState errors can leave a successful M1 press latched.
+    if ok then heldAttack = enabled; notices.attack = nil end
+    if modules.State then guarded("state", function()
         if enabled then
             modules.State:AddClientState("jds")
         else
             modules.State:RemoveClientState("jds")
         end
-    end)
-    if ok then heldAttack = enabled end
+    end) end
 end
 local function stopMotion()
     if positionAlign then positionAlign:Destroy() end
@@ -454,6 +551,10 @@ local function stopMotion()
     retreating = false
 end
 local function setCharacter(value)
+    if powers.stopFlight then powers.stopFlight() end
+    if powers.resetBridge then powers.resetBridge() end
+    settings.fly = false
+    refreshControls()
     setAttack(false)
     releaseSkill()
     stopMotion()
@@ -489,7 +590,7 @@ local function characterReady()
     if not healthConnection then
         local watched = humanoid
         local function healthChanged()
-            if not alive or not settings.enabled or humanoid ~= watched then return end
+            if not alive or not settings.enabled or settings.fly or humanoid ~= watched then return end
             guarded("recovery", function()
                 if watched.Health <= 0 then
                     setAttack(false)
@@ -516,6 +617,10 @@ end
 local function npcAlive(model)
     if not model:IsDescendantOf(Workspace) or Players:GetPlayerFromCharacter(model) then return false end
     if model:GetAttribute("NPCBurrowed") then return false end
+    if model:GetAttribute("Friendly") == true or model:GetAttribute("IsFriendly") == true
+        or model:GetAttribute("AbilityKitIgnore") == true then return false end
+    local faction = model:GetAttribute("Faction")
+    if faction ~= nil and character and character:GetAttribute("Faction") == faction then return false end
     return npcHealth(model) > 0
 end
 local function npcRoot(model)
@@ -527,11 +632,42 @@ local function trackNPC(instance)
         candidates[instance] = true
     end
 end
-for _, instance in ipairs(CollectionService:GetTagged("RegisteredNPC")) do trackNPC(instance) end
-connect(CollectionService:GetInstanceAddedSignal("RegisteredNPC"), trackNPC)
-connect(CollectionService:GetInstanceRemovedSignal("RegisteredNPC"), function(instance)
-    candidates[instance] = nil
-end)
+local npcTags = { "RegisteredNPC", "AbilityNPC" }
+local npcFolders = { Living = true, Enemies = true, NPCs = true }
+local watchedFolders = setmetatable({}, { __mode = "k" })
+local function hasNPCSource(model)
+    for _, tag in ipairs(npcTags) do
+        if CollectionService:HasTag(model, tag) then return true end
+    end
+    local ancestor = model.Parent
+    while ancestor and ancestor ~= Workspace do
+        if ancestor.Parent == Workspace and npcFolders[ancestor.Name] then return true end
+        ancestor = ancestor.Parent
+    end
+    return false
+end
+for _, tag in ipairs(npcTags) do
+    for _, instance in ipairs(CollectionService:GetTagged(tag)) do trackNPC(instance) end
+    connect(CollectionService:GetInstanceAddedSignal(tag), trackNPC)
+    connect(CollectionService:GetInstanceRemovedSignal(tag), function(instance)
+        if not hasNPCSource(instance) then candidates[instance] = nil end
+    end)
+end
+local function watchNPCFolder(folder)
+    if not npcFolders[folder.Name] or watchedFolders[folder] then return end
+    watchedFolders[folder] = true
+    for _, instance in ipairs(folder:GetDescendants()) do trackNPC(instance) end
+    connect(folder.DescendantAdded, trackNPC)
+    connect(folder.DescendantRemoving, function(instance)
+        if not instance:IsA("Model") or not candidates[instance] then return end
+        -- Removal callbacks run before ancestry changes; recheck on the next turn.
+        task.defer(function()
+            if alive and not hasNPCSource(instance) then candidates[instance] = nil end
+        end)
+    end)
+end
+for _, folder in ipairs(Workspace:GetChildren()) do watchNPCFolder(folder) end
+connect(Workspace.ChildAdded, watchNPCFolder)
 
 local function selectTarget(preset, now)
     local best, bestDistance, count = nil, math.huge, 0
@@ -541,6 +677,9 @@ local function selectTarget(preset, now)
     local eligible = {}
     local locked = false
     local origin = settings.behind and root.Position or rallyPoint
+    local directPull = settings.gather and powers.available and powers.available()
+    if directPull then gatherTarget, nextGatherAt = nil, nil end
+    local bossAvailable = false
     for model in pairs(candidates) do
         if not model:IsDescendantOf(Workspace) then
             candidates[model] = nil
@@ -554,6 +693,7 @@ local function selectTarget(preset, now)
         local npcRunId = model:GetAttribute("NPCRunId")
         if snapshot and npcRunId and snapshot.runId ~= npcRunId then continue end
         count += 1
+        if model:GetAttribute("NPCBossTitle") or model:GetAttribute("NPCBossPhase") then bossAvailable = true end
         local score = (part.Position - root.Position).Magnitude
         if model == currentTarget then locked = true end
         table.insert(eligible, { model = model, part = part, distance = score })
@@ -562,6 +702,8 @@ local function selectTarget(preset, now)
             gatherBest, gatherDistance = model, distance
         end
     end
+    if settings.targetMode == "Boss trước" and bossAvailable and currentTarget
+        and not currentTarget:GetAttribute("NPCBossTitle") and not currentTarget:GetAttribute("NPCBossPhase") then locked = false end
     if locked then
         best = currentTarget
     elseif #eligible > 0 then
@@ -585,7 +727,7 @@ local function selectTarget(preset, now)
             if score > bestScore then best, bestScore = entry.model, score end
         end
     end
-    if settings.gather and (not nextGatherAt or now >= nextGatherAt) and not gatherTarget and gatherBest then
+    if settings.gather and not directPull and (not nextGatherAt or now >= nextGatherAt) and not gatherTarget and gatherBest then
         gatherTarget = gatherBest
         gatherUntil = now + 7
     end
@@ -863,18 +1005,347 @@ local function chooseCombatSkill(ready, danger, now)
     end
     return best
 end
-local function combatStep(now)
-    if activeSkill and now >= activeSkill.releaseAt then releaseSkill() end
-    if not settings.enabled or not characterReady() then
+
+-- Optional server capabilities and native, player-owned movement. This block
+-- never writes NPC HP or assumes that a client hitbox can grant extra damage.
+do
+    local bridge = { kit = nil, remote = nil, connection = nil, nextProbe = 0,
+        aura = false, flying = false, nextAuraSync = 0, cooldowns = {} }
+    local flight
+    local focused = true
+    local lastMove = -math.huge
+    local lastFlyRequest = -math.huge
+    local blinkReadyAt = 0
+    local hold = { up = false, down = false }
+    local touch = {}
+    local mouse = player:GetMouse()
+
+    local function finite(value)
+        return type(value) == "number" and value == value and math.abs(value) < math.huge
+    end
+    local function aimDirection(value)
+        if typeof(value) ~= "Vector3" or not finite(value.X) or not finite(value.Y)
+            or not finite(value.Z) or not finite(value.Magnitude) or value.Magnitude < 0.001 then return nil end
+        return value.Unit
+    end
+    local function send(action, payload)
+        if not bridge.remote or not bridge.remote.Parent then return false end
+        return guarded("powers", function() bridge.remote:FireServer(action, payload) end)
+    end
+    function powers.available()
+        return bridge.remote ~= nil and bridge.remote.Parent ~= nil and bridge.kit
+            and bridge.kit:GetAttribute("Ready") == true
+    end
+    function powers.range()
+        local range = powers.available() and tonumber(bridge.kit:GetAttribute("M1Range")) or nil
+        return finite(range) and math.clamp(range, 1, 200) or 9
+    end
+    local function cast(action, value, fallbackCooldown)
+        if player:GetAttribute("AbilityKitDisabled") == true then
+            notice("powers", "Kỹ năng này đang bị tắt bởi game")
+            return false
+        end
+        if not powers.available() then
+            notice("powers", "Hút quái và M1 xa đang chờ server kỹ năng")
+            return false
+        end
+        local now = Workspace:GetServerTimeNow()
+        if now < (bridge.cooldowns[action] or 0) then return false end
+        local ok = send(action, value)
+        if ok then
+            bridge.cooldowns[action] = now + (tonumber(bridge.kit:GetAttribute(action .. "Cooldown")) or fallbackCooldown)
+            notices.powers = nil
+        end
+        return ok
+    end
+    function powers.resetBridge()
+        if bridge.aura then send("Aura", false) end
+        if bridge.flying then send("Fly", false) end
+        bridge.aura, bridge.flying = false, false
+        bridge.nextAuraSync = 0
+        table.clear(bridge.cooldowns)
+    end
+    local function probe(now)
+        if now < bridge.nextProbe then return end
+        bridge.nextProbe = now + 0.5
+        local kit = ReplicatedStorage:FindFirstChild("PlayerAbilityKit")
+        local remote = kit and kit:FindFirstChild("Action")
+        if not remote or not remote:IsA("RemoteEvent") then remote = nil end
+        if remote == bridge.remote then return end
+        powers.resetBridge()
+        if bridge.connection then bridge.connection:Disconnect() end
+        bridge.kit, bridge.remote = kit, remote
+        bridge.connection = nil
+        if remote then
+            bridge.connection = remote.OnClientEvent:Connect(function(packet)
+                if not alive or type(packet) ~= "table" then return end
+                if packet.kind == "State" then
+                    bridge.aura, bridge.flying = packet.aura == true, packet.flying == true
+                elseif packet.kind == "Cast" and type(packet.action) == "string" and finite(packet.readyAt) then
+                    bridge.cooldowns[packet.action] = packet.readyAt
+                    if packet.action == "Pull" then notice("powers", "Đã hút " .. tostring(packet.count or 0) .. " quái") end
+                elseif packet.kind == "Error" and type(packet.message) == "string" then
+                    notice("powers", packet.message:sub(1, 160))
+                end
+            end)
+            send("Sync")
+        end
+    end
+    function powers.stopFlight()
+        if flight then
+            for _, object in ipairs(flight.objects) do object:Destroy() end
+            if flight.humanoid.Parent then flight.humanoid.AutoRotate = flight.autoRotate end
+            flight = nil
+        end
+        if powers.available() then send("Fly", false) end
+        hold.up, hold.down = false, false
+        table.clear(touch)
+    end
+    function powers.setFlight(enabled)
+        settings.fly = enabled
+        if enabled and player:GetAttribute("AbilityKitDisabled") == true then
+            settings.fly = false
+            notice("powers", "Bay đang bị tắt bởi game")
+        end
         setAttack(false)
         releaseSkill()
         stopMotion()
         resetRecovery()
-        statusText = settings.enabled and "Đang chờ nhân vật" or "Đã dừng farm"
+        resetTeleport()
+        if not settings.fly then powers.stopFlight()
+        elseif powers.available() then send("Fly", true); lastFlyRequest = os.clock() end
+        refreshControls()
+    end
+    local function createFlight()
+        local point = create("Attachment", root, { Name = "SonicPVEFlightAttachment" })
+        local velocity = create("LinearVelocity", root, { Name = "SonicPVEFlightVelocity",
+            Attachment0 = point, RelativeTo = Enum.ActuatorRelativeTo.World,
+            VelocityConstraintMode = Enum.VelocityConstraintMode.Vector,
+            ForceLimitsEnabled = false, VectorVelocity = Vector3.zero })
+        local orientation = create("AlignOrientation", root, { Name = "SonicPVEFlightOrientation",
+            Attachment0 = point, Mode = Enum.OrientationAlignmentMode.OneAttachment,
+            MaxTorque = 10000000, Responsiveness = 25, CFrame = root.CFrame.Rotation })
+        flight = { root = root, humanoid = humanoid, autoRotate = humanoid.AutoRotate,
+            velocity = velocity, orientation = orientation, objects = { velocity, orientation, point } }
+        humanoid.AutoRotate = false
+    end
+    local up = create("TextButton", gui, { Name = "FlyUp", AnchorPoint = Vector2.new(1, 1),
+        Position = UDim2.new(1, -22, 1, -205), Size = UDim2.fromOffset(56, 48),
+        BackgroundColor3 = palette.surface, TextColor3 = palette.accent, Text = "▲", TextSize = 24, Visible = false })
+    local down = create("TextButton", gui, { Name = "FlyDown", AnchorPoint = Vector2.new(1, 1),
+        Position = UDim2.new(1, -22, 1, -150), Size = UDim2.fromOffset(56, 48),
+        BackgroundColor3 = palette.surface, TextColor3 = palette.accent, Text = "▼", TextSize = 24, Visible = false })
+    for key, button in pairs({ up = up, down = down }) do
+        create("UICorner", button, { CornerRadius = UDim.new(0, 10) })
+        connect(button.InputBegan, function(input)
+            if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                hold[key], touch[key] = true, input
+            end
+        end)
+    end
+    connect(UserInputService.InputEnded, function(input)
+        for key, pressed in pairs(touch) do
+            if input == pressed or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                hold[key], touch[key] = false, nil
+            end
+        end
+    end)
+    connect(UserInputService.WindowFocusReleased, function()
+        focused = false
+        hold.up, hold.down = false, false
+        table.clear(touch)
+        if settings.fly then send("Move", Vector3.zero) end
+    end)
+    connect(UserInputService.WindowFocused, function() focused = true end)
+
+    function powers.pull()
+        if not characterReady() or recovering or settings.fly then return false end
+        return cast("Pull", nil, 5)
+    end
+    function powers.strike(direction)
+        if not characterReady() or recovering then return false end
+        local camera = Workspace.CurrentCamera
+        direction = aimDirection(direction) or (UserInputService.MouseEnabled and aimDirection(mouse.UnitRay.Direction))
+            or (camera and camera.CFrame.LookVector)
+        if not direction then return false end
+        return cast("M1", direction, 0.4)
+    end
+    function powers.blink()
+        if not characterReady() or recovering then return false end
+        local camera = Workspace.CurrentCamera
+        if not camera then return false end
+        local direction = camera.CFrame.LookVector
+        if not settings.fly then direction = Vector3.new(direction.X, 0, direction.Z) end
+        direction = aimDirection(direction) or flatForward(root)
+        setAttack(false)
+        releaseSkill()
+        stopMotion()
+        local now = os.clock()
+        if powers.available() then
+            if cast("Blink", direction, POWERS.blinkCooldown) then powers.pauseUntil = now + POWERS.manualPause end
+            return
+        end
+        if now < blinkReadyAt then return end
+        prepareQueries()
+        local _, clearance = characterClearance()
+        local distance = POWERS.blinkDistance
+        local hit = Workspace:Blockcast(root.CFrame, clearance, direction * distance, groundParams)
+        if hit then distance = math.max(0, hit.Distance - 1) end
+        local destination = root.CFrame + direction * distance
+        if distance < 2 or #Workspace:GetPartBoundsInBox(destination, clearance, spaceParams) > 0 then
+            notice("powers", "Phía trước không đủ khoảng trống để dịch chuyển")
+            return false
+        end
+        moveRoot(destination)
+        resetTeleport()
+        blinkReadyAt = now + POWERS.blinkCooldown
+        powers.pauseUntil = now + POWERS.manualPause
+        notices.powers = nil
+        return true
+    end
+    function powers.localAura()
+        local nearest, nearestDistance
+        for model in pairs(candidates) do
+            local part = npcRoot(model)
+            if part and npcAlive(model) then
+                local distance = (part.Position - root.Position).Magnitude
+                if distance <= POWERS.meleeAuraRadius and (not nearestDistance or distance < nearestDistance) then
+                    nearest, nearestDistance = part, distance
+                end
+            end
+        end
+        if nearest then
+            local face = Vector3.new(nearest.Position.X, root.Position.Y, nearest.Position.Z)
+            if (face - root.Position).Magnitude > 0.01 then root.CFrame = CFrame.lookAt(root.Position, face) end
+        end
+        setAttack(settings.attack and nearest ~= nil and not isCasting())
+        statusText = nearest and "Aura · dùng M1 gốc ở cự ly gần" or "Aura · chờ quái trong tầm M1 gốc"
+    end
+    function powers.step(now)
+        probe(now)
+        up.Visible = settings.fly and UserInputService.TouchEnabled
+        down.Visible = up.Visible
+        if powers.available() and now >= bridge.nextAuraSync then
+            bridge.nextAuraSync = now + 0.5
+            local desired = settings.aura and not recovering and root ~= nil and humanoid ~= nil
+                and humanoid.Health > 0 and player:GetAttribute("AbilityKitDisabled") ~= true
+            if desired ~= bridge.aura then send("Aura", desired) end
+            if not settings.fly and bridge.flying then send("Fly", false) end
+        end
+        if settings.gather and settings.enabled and powers.available() and not recovering then powers.pull() end
+    end
+    function powers.flightStep(now)
+        if not settings.fly or not characterReady() then
+            if flight then powers.stopFlight() end
+            return
+        end
+        if player:GetAttribute("AbilityKitDisabled") == true then powers.setFlight(false); return end
+        local camera = Workspace.CurrentCamera
+        if not camera then return end
+        local move = Vector3.zero
+        if focused and not UserInputService:GetFocusedTextBox() then
+            local function key(code) return UserInputService:IsKeyDown(code) and 1 or 0 end
+            local forward = key(Enum.KeyCode.W) - key(Enum.KeyCode.S)
+            local side = key(Enum.KeyCode.D) - key(Enum.KeyCode.A)
+            move = humanoid.MoveDirection
+            if forward ~= 0 or side ~= 0 then move = camera.CFrame.LookVector * forward + camera.CFrame.RightVector * side end
+            move += Vector3.yAxis * (key(Enum.KeyCode.Space) - key(Enum.KeyCode.LeftControl)
+                + (hold.up and 1 or 0) - (hold.down and 1 or 0))
+            if move.Magnitude > 1 then move = move.Unit end
+        end
+        local velocity, orientation, speed
+        if powers.available() then
+            if flight then powers.stopFlight(); lastFlyRequest = -math.huge end
+            if not bridge.flying and now - lastFlyRequest >= 0.5 then
+                send("Fly", true)
+                lastFlyRequest = now
+            end
+            velocity = root:FindFirstChild("AbilityFlightVelocity")
+            orientation = root:FindFirstChild("AbilityFlightOrientation")
+            speed = tonumber(bridge.kit:GetAttribute("FlySpeed")) or POWERS.flySpeed
+            if now - lastMove >= 1 / POWERS.inputRate then send("Move", move); lastMove = now end
+        else
+            if flight and flight.root ~= root then powers.stopFlight() end
+            if not flight then createFlight() end
+            velocity, orientation = flight.velocity, flight.orientation
+            speed = math.clamp(tonumber(settings.flySpeed) or POWERS.flySpeed, 30, 240)
+        end
+        if velocity then velocity.VectorVelocity = move * speed end
+        local forward = Vector3.new(camera.CFrame.LookVector.X, 0, camera.CFrame.LookVector.Z)
+        if orientation and forward.Magnitude > 0.01 then orientation.CFrame = CFrame.lookAt(Vector3.zero, forward) end
+    end
+    function powers.mode()
+        return powers.available() and "Kỹ năng: đã kết nối server" or "Kỹ năng: M1 gốc · hút/M1 xa chờ server"
+    end
+    function powers.cleanup()
+        powers.stopFlight()
+        powers.resetBridge()
+        if bridge.connection then bridge.connection:Disconnect(); bridge.connection = nil end
+        ContextActionService:UnbindAction("SonicPVERangedM1")
+        ContextActionService:UnbindAction("SonicPVEPowers")
+    end
+    ContextActionService:BindActionAtPriority("SonicPVERangedM1", function(_, inputState)
+        if not alive or not settings.ranged or UserInputService:GetFocusedTextBox() then return Enum.ContextActionResult.Pass end
+        if inputState == Enum.UserInputState.Begin then powers.strike() end
+        return Enum.ContextActionResult.Sink
+    end, false, Enum.ContextActionPriority.High.Value + 100, Enum.UserInputType.MouseButton1)
+    local shortcutHeld = {}
+    ContextActionService:BindActionAtPriority("SonicPVEPowers", function(_, inputState, input)
+        if inputState == Enum.UserInputState.End or inputState == Enum.UserInputState.Cancel then
+            if shortcutHeld[input.KeyCode] then
+                shortcutHeld[input.KeyCode] = nil
+                return Enum.ContextActionResult.Sink
+            end
+            return Enum.ContextActionResult.Pass
+        end
+        if not alive or UserInputService:GetFocusedTextBox() or (POWERS.hotkeyModifier
+            and not UserInputService:IsKeyDown(POWERS.hotkeyModifier)) then return Enum.ContextActionResult.Pass end
+        if inputState == Enum.UserInputState.Begin then
+            shortcutHeld[input.KeyCode] = true
+            if input.KeyCode == Enum.KeyCode.F then powers.setFlight(not settings.fly)
+            elseif input.KeyCode == Enum.KeyCode.R then settings.aura = not settings.aura; refreshControls()
+            elseif input.KeyCode == Enum.KeyCode.G then powers.pull()
+            elseif input.KeyCode == Enum.KeyCode.T then powers.blink() end
+        end
+        return Enum.ContextActionResult.Sink
+    end, false, Enum.ContextActionPriority.High.Value + 100,
+        Enum.KeyCode.F, Enum.KeyCode.R, Enum.KeyCode.G, Enum.KeyCode.T)
+end
+
+local function combatStep(now)
+    if activeSkill and now >= activeSkill.releaseAt then releaseSkill() end
+    if not characterReady() then
+        setAttack(false)
+        releaseSkill()
+        stopMotion()
+        resetRecovery()
+        statusText = "Đang chờ nhân vật"
+        return
+    end
+    if settings.fly or now < powers.pauseUntil then
+        setAttack(false)
+        releaseSkill()
+        stopMotion()
+        resetRecovery()
+        statusText = settings.fly and ("Bay tự do · WASD / Space / Ctrl · " .. powerHotkey("F") .. " để hạ cánh")
+            or "Di chuyển tay · tạm ngưng farm"
+        return
+    end
+    if not settings.enabled then
+        releaseSkill()
+        stopMotion()
+        resetRecovery()
+        if settings.aura and not powers.available() then powers.localAura()
+        else
+            setAttack(false)
+            statusText = settings.aura and "Aura đang bật · farm tự động đã dừng" or "Đã dừng farm"
+        end
         return
     end
     if recoveryStep(now) then return end
     local preset = PRESETS[settings.level]
+    local rangedMode = settings.ranged and powers.available()
+    local usingBehind = settings.behind and not rangedMode
     local count
     local previousTarget = currentTarget
     currentTarget, count = selectTarget(preset, now)
@@ -906,16 +1377,17 @@ local function combatStep(now)
         end
     end
     local desired = targetPosition - targetRoot.CFrame.LookVector * 5
-    if not settings.behind then
-        local offset = root.Position - targetPosition
-        desired = targetPosition + (offset.Magnitude > 0.1 and offset.Unit or Vector3.zAxis) * 5
+    if not usingBehind then
+        local offset = Vector3.new(root.Position.X - targetPosition.X, 0, root.Position.Z - targetPosition.Z)
+        local distance = rangedMode and math.max(5, powers.range() * 0.65) or 5
+        desired = targetPosition + (offset.Magnitude > 0.1 and offset.Unit or Vector3.zAxis) * distance
     end
     local phase = "Farm · " .. currentTarget.Name
     local canAttack = true
     -- Rear teleport handles directional attacks without repeatedly flying away.
-    retreating = cooldownRetreat or (danger ~= nil and not settings.behind)
+    retreating = cooldownRetreat or (danger ~= nil and not usingBehind)
     if retreating then
-        local anchor = settings.behind and targetPosition or rallyPoint
+        local anchor = usingBehind and targetPosition or rallyPoint
         desired = Vector3.new(anchor.X, math.max(anchor.Y, targetPosition.Y) + preset.height, anchor.Z)
         phase = danger and "Né chiêu · " .. danger.Name or "Trên cao · chờ cooldown"
         canAttack = false
@@ -933,15 +1405,15 @@ local function combatStep(now)
         setAttack(false)
     end
     if not casting then
-        if settings.behind and not retreating then
+        if usingBehind and not retreating then
             teleportBehind(currentTarget, targetRoot, now)
         else
             moveTo(desired, targetPosition, preset)
         end
     end
-    local range = settings.behind and math.max(9, rearDistance(currentTarget, targetRoot) + 2) or 9
+    local range = rangedMode and powers.range() or (usingBehind and math.max(9, rearDistance(currentTarget, targetRoot) + 2) or 9)
     local inRange = (root.Position - targetPosition).Magnitude <= range
-    if settings.behind then
+    if usingBehind then
         local offset = Vector3.new(root.Position.X - targetPosition.X, 0, root.Position.Z - targetPosition.Z)
         inRange = inRange and offset.Magnitude > 0.1 and offset.Unit:Dot(flatForward(targetRoot)) < -0.35
         -- Let contact state catch up before choosing a ground/air attack variant.
@@ -949,7 +1421,8 @@ local function combatStep(now)
     end
     if canAttack then
         local slot = settings.skills and chooseCombatSkill(ready, danger, now) or nil
-        if slot and not casting and inRange and now - lastSkillAt > 0.7 and now - lastSkillAttemptAt > 0.25 then
+        if slot and not casting and inRange and (not rangedMode or (root.Position - targetPosition).Magnitude <= 9)
+            and now - lastSkillAt > 0.7 and now - lastSkillAttemptAt > 0.25 then
             setAttack(false)
             -- Own movement constraints must release before skill-owned movers start.
             stopMotion()
@@ -968,17 +1441,21 @@ local function combatStep(now)
                 skillRetryAt[slot.name] = now + 1.2
             end
         else
-            setAttack(settings.attack and inRange and not casting)
+            if rangedMode then
+                setAttack(false)
+                if settings.attack and inRange and not casting then powers.strike(targetPosition - root.Position) end
+            else setAttack(settings.attack and inRange and not casting) end
         end
     else
         setAttack(false)
     end
-    statusText = string.format("%s · %d NPC · Lv %d", phase, count, settings.level)
+    statusText = string.format("%s%s · %d NPC · Lv %d", rangedMode and "M1 xa · " or "", phase, count, settings.level)
 end
 
 local function cleanup()
     if not alive then return end
     alive = false
+    if powers.cleanup then powers.cleanup() end
     setAttack(false)
     releaseSkill()
     stopMotion()
@@ -994,6 +1471,15 @@ connect(close.Activated, cleanup)
 connect(stopEvent.Event, cleanup)
 connect(gui.Destroying, cleanup)
 connect(script.Destroying, cleanup)
+connect(RunService.RenderStepped, function()
+    if not alive then return end
+    local ok = guarded("flight", function() powers.flightStep(os.clock()) end)
+    if not ok then
+        settings.fly = false
+        powers.stopFlight()
+        refreshControls()
+    end
+end)
 
 local accumulated = 0
 local slowAccumulated = 0
@@ -1002,6 +1488,7 @@ connect(RunService.Heartbeat, function(delta)
     accumulated += delta
     slowAccumulated += delta
     local now = os.clock()
+    guarded("powers", function() powers.step(now) end)
     if accumulated >= PRESETS[settings.level].interval then
         accumulated = 0
         local ok = guarded("combat", function() combatStep(now) end)
@@ -1020,12 +1507,13 @@ connect(RunService.Heartbeat, function(delta)
     local failed = 0
     for _ in pairs(loadErrors) do failed += 1 end
     local message = statusText
+    message ..= "\n" .. powers.mode()
     if humanoid and humanoid.MaxHealth > 0 then
         message ..= string.format("\nHP %.0f%% · %.0f / %.0f", humanoid.Health / humanoid.MaxHealth * 100,
             humanoid.Health, humanoid.MaxHealth)
     end
     if failed > 0 then message ..= "\n" .. failed .. " module lỗi hoặc thiếu phụ thuộc" end
-    local noticeKeys = { "recovery", "teleport", "combat", "attack", "skill", "rally" }
+    local noticeKeys = { "recovery", "flight", "powers", "teleport", "combat", "attack", "state", "skill", "rally" }
     for _, key in ipairs(noticeKeys) do
         if notices[key] then
             message ..= "\n" .. notices[key]
