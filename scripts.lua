@@ -1,14 +1,13 @@
+-- SONIC PVE: one file. Rayfield UI, native M1/skills, mobs/bosses, cutscene and replay.
+local source=[========[
 --!nonstrict
 -- Luau / LocalScript / StarterPlayer > StarterPlayerScripts
--- Adapter inspected against JujutsuBeatdown_PVE - Copy.rbxl, 2026-12-04.
--- The inspected copy contains no server scripts. Damage, regeneration and
--- movement acceptance require the original server.
--- Existing copy errors include ByteNet.dataTypes.nothing and CameraModule.Popper.
--- v4: player flight/blink, aura, ranged M1 and optional PlayerAbilityKit bridge.
--- Without that server bridge, aura uses the game's normal M1 at melee range;
--- ranged damage and direct NPC pulling remain server-controlled.
--- Farm uses the existing M1/ability controllers and their server cooldowns.
--- Health is read from the game. Recovery waits for server-side healing.
+-- Client adapter for the original Jujutsu Beatdown PvE controllers.
+-- Uses the game's existing Inputs, AbilityController, RunController and Augments.
+-- Native M1/skill/card/replay do not require installing a custom server kit.
+-- Optional PlayerAbilityKit routes are used only when that kit actually exists.
+-- Real damage/range and movement acceptance must be verified in the live game.
+-- Recovery reads real HP and waits for the game's healing.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -26,15 +25,9 @@ if not playerGui then
     return
 end
 
-local PRESETS = {
-    { radius = 90, speed = 26, height = 24, interval = 0.12 },
-    { radius = 140, speed = 32, height = 30, interval = 0.10 },
-    { radius = 200, speed = 40, height = 38, interval = 0.08 },
-    { radius = 260, speed = 48, height = 46, interval = 0.06 },
-    { radius = 320, speed = 56, height = 54, interval = 0.05 },
-}
+local FARM = { speed = 120, height = 40, interval = 0.05 }
 local TELEPORT = {
-    interval = 0.3,
+    interval = 0.05,
     followDistance = 2.5,
     minimumDistance = 4.5,
     maximumDistance = 14,
@@ -42,8 +35,8 @@ local TELEPORT = {
     angles = { 0, math.rad(25), math.rad(-25) },
 }
 local RECOVERY = {
-    enterFraction = 0.30,
-    resumeFraction = 0.60,
+    enterFraction = 0.35,
+    resumeFraction = 0.65,
     minimumHeight = 60,
     retryInterval = 0.5,
     displacement = 8,
@@ -63,22 +56,23 @@ local function powerHotkey(key)
     local modifier = POWERS.hotkeyModifier
     return modifier and (modifier.Name:gsub("^Left", ""):gsub("^Right", "") .. "+" .. key) or key
 end
-local settings = {
-    level = 2,
-    enabled = true,
-    gather = false,
-    targetMode = "Đám đông",
-    attack = true,
-    skills = true,
-    dodge = true,
-    behind = true,
-    retreat = true,
-    aura = false,
-    fly = false,
-    ranged = false,
-    flySpeed = 120,
+local settings={
+    enabled=game.PlaceId==124311609019171,
+    combatMode="M1 + skill gốc",targetMode="Boss trước",targetType="Tất cả",followMode="Bám sau lưng",
+    farmRange=350,gather=false,skills=true,continuousM1=true,dodge=true,
+    hoverFarm=false,hoverHeight=8,expandHitbox=false,hitboxScale=1,
+    skipBossCutscene=true,protectHP=true,behind=true,fly=false,flySpeed=120,
+    autoCards=true,preferGems=true,autoReplay=true,
 }
+
+local telemetry = { presses = 0, releases = 0, skills = 0, observedHPDecrease = 0,
+    observedDeaths = 0, tracked = nil, lastHP = nil }
+local nativeUI = {}
+local pursuit,smart,persist={},{},{}
+local overhead, cutscenes = {}, {}
 local powers = { pauseUntil = 0 }
+local automation = { paused = false }
+local npcHealth
 local alive = true
 local connections = {}
 local workers = {}
@@ -88,14 +82,12 @@ local notices = {}
 local candidates = {}
 local character, humanoid, root
 local attachment, positionAlign, orientationAlign, savedAutoRotate
-local rallyPoint, currentTarget
+local currentTarget
 local heldAttack = false
 local activeSkill
 local lastSkillAt = 0
 local lastSkillAttemptAt = -math.huge
 local skillRetryAt = {}
-local gatherTarget, gatherUntil, nextGatherAt
-local lured = setmetatable({}, { __mode = "k" })
 local retreating = false
 local teleportTarget, lastTeleportPosition, lastTargetPosition, lastTargetForward
 local lastTeleportAt = -math.huge
@@ -150,309 +142,162 @@ local function create(className, parent, properties)
     return instance
 end
 
+-- The marker owns only lifecycle/touch controls; the main UI is Rayfield Gen2.
+for _, probeName in ipairs({ "SonicPVELiveCheck", "SonicPVEInputTest" }) do
+    local probe = playerGui:FindFirstChild(probeName)
+    if probe and probe:IsA("ScreenGui") then probe:Destroy() end
+end
 local previous = playerGui:FindFirstChild("SonicPVEMenu")
 if previous then
     local stop = previous:FindFirstChild("Stop")
-    if stop and stop:IsA("BindableEvent") then
-        stop:Fire()
-    end
+    if stop and stop:IsA("BindableEvent") then stop:Fire() end
     previous:Destroy()
 end
-
-local gui = create("ScreenGui", playerGui, {
-    Name = "SonicPVEMenu",
-    ResetOnSpawn = false,
-    DisplayOrder = 11000,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-})
+local gui = create("ScreenGui", playerGui, { Name = "SonicPVEMenu", ResetOnSpawn = false,
+    DisplayOrder = 11000, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
 local stopEvent = create("BindableEvent", gui, { Name = "Stop" })
-local palette = {
-    background = Color3.fromRGB(18, 23, 32),
-    surface = Color3.fromRGB(30, 38, 51),
-    text = Color3.fromRGB(234, 240, 248),
-    muted = Color3.fromRGB(160, 176, 195),
-    accent = Color3.fromRGB(87, 214, 173),
-}
-local panel = create("Frame", gui, {
-    Name = "Panel",
-    AnchorPoint = Vector2.new(0, 0.5),
-    Position = UDim2.new(0, 14, 0.5, 0),
-    Size = UDim2.fromOffset(356, 558),
-    BackgroundColor3 = palette.background,
-    BorderSizePixel = 0,
-})
-create("UICorner", panel, { CornerRadius = UDim.new(0, 12) })
-create("UIStroke", panel, { Color = Color3.fromRGB(57, 72, 91) })
-local header = create("TextLabel", panel, {
-    BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(16, 10),
-    Size = UDim2.new(1, -100, 0, 28),
-    Text = "SONIC · PVE",
-    Font = Enum.Font.GothamBold,
-    TextSize = 18,
-    TextColor3 = palette.text,
-    TextXAlignment = Enum.TextXAlignment.Left,
-})
-local minimize = create("TextButton", panel, {
-    Name = "Minimize",
-    BackgroundTransparency = 1,
-    Position = UDim2.new(1, -85, 0, 6),
-    Size = UDim2.fromOffset(40, 38),
-    Text = "−",
-    TextSize = 25,
-    TextColor3 = palette.text,
-})
-local close = create("TextButton", panel, {
-    Name = "Close",
-    BackgroundTransparency = 1,
-    Position = UDim2.new(1, -44, 0, 6),
-    Size = UDim2.fromOffset(38, 38),
-    Text = "×",
-    TextSize = 25,
-    TextColor3 = palette.muted,
-})
-local body = create("ScrollingFrame", panel, {
-    Name = "Controls",
-    Position = UDim2.fromOffset(12, 48),
-    Size = UDim2.new(1, -24, 1, -172),
-    BackgroundTransparency = 1,
-    BorderSizePixel = 0,
-    ScrollBarThickness = 3,
-    AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    CanvasSize = UDim2.new(),
-    ScrollingDirection = Enum.ScrollingDirection.Y,
-})
-create("UIListLayout", body, {
-    SortOrder = Enum.SortOrder.LayoutOrder,
-    Padding = UDim.new(0, 6),
-})
-create("UIPadding", body, {
-    PaddingRight = UDim.new(0, 7),
-    PaddingBottom = UDim.new(0, 8),
-})
-local status = create("TextLabel", panel, {
-    Name = "Status",
-    Position = UDim2.new(0, 16, 1, -115),
-    Size = UDim2.new(1, -32, 0, 103),
-    BackgroundTransparency = 1,
-    Text = statusText,
-    TextWrapped = true,
-    TextXAlignment = Enum.TextXAlignment.Left,
-    TextYAlignment = Enum.TextYAlignment.Top,
-    Font = Enum.Font.Gotham,
-    TextSize = 12,
-    TextColor3 = palette.muted,
-})
-local reopen = create("TextButton", gui, {
-    Name = "Reopen",
-    Position = UDim2.new(0, 14, 0.5, -20),
-    Size = UDim2.fromOffset(84, 40),
-    BackgroundColor3 = palette.surface,
-    Text = "Farm",
-    Font = Enum.Font.GothamBold,
-    TextSize = 16,
-    TextColor3 = palette.accent,
-    Visible = false,
-})
-create("UICorner", reopen, { CornerRadius = UDim.new(0, 10) })
-local rowOrder = 0
+local palette = { surface = Color3.fromRGB(30, 38, 51), accent = Color3.fromRGB(87, 214, 173) }
+local ui = { ready = false, controls = {}, lastText = {}, window = nil }
 local refreshButtons = {}
 local function refreshControls()
-    for _, update in ipairs(refreshButtons) do update() end
-end
-local function rowButton(parent, name, text)
-    return create("TextButton", parent, {
-        Name = name,
-        Size = UDim2.new(1, 0, 0, 38),
-        BackgroundColor3 = palette.surface,
-        BorderSizePixel = 0,
-        Text = text,
-        Font = Enum.Font.GothamMedium,
-        TextSize = 13,
-        TextColor3 = palette.text,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        AutoButtonColor = true,
-    })
-end
-local function decorateButton(button)
-    create("UICorner", button, { CornerRadius = UDim.new(0, 7) })
-    create("UIPadding", button, { PaddingLeft = UDim.new(0, 12) })
-end
-local function toggle(key, label)
-    rowOrder += 1
-    local button = rowButton(body, key, "")
-    button.LayoutOrder = rowOrder
-    decorateButton(button)
-    local function refresh()
-        button.Text = label .. "    " .. (settings[key] and "BẬT" or "TẮT")
-        button.TextColor3 = settings[key] and palette.accent or palette.muted
-    end
-    table.insert(refreshButtons, refresh)
-    connect(button.Activated, function()
-        settings[key] = not settings[key]
-        if key == "gather" and settings.gather then settings.behind = false end
-        if key == "behind" and settings.behind then settings.gather = false end
-        if key == "fly" and powers.setFlight then powers.setFlight(settings.fly) end
-        if key == "enabled" or key == "gather" or key == "behind" then
-            rallyPoint = root and root.Position or nil
-            gatherTarget = nil
-            nextGatherAt = nil
-            table.clear(lured)
-            resetTeleport()
+    for key, control in pairs(ui.controls) do
+        if settings[key] ~= nil and type(control.Set) == "function" then
+            pcall(function() control:Set(settings[key], true) end)
         end
-        refreshControls()
+    end
+end
+table.insert(refreshButtons, refreshControls)
+
+local function loadRayfield()
+    local owner = typeof(script) == "Instance" and script or nil
+    local module = (owner and owner:FindFirstChild("RayfieldGen2")) or ReplicatedStorage:FindFirstChild("RayfieldGen2")
+        or (owner and owner.Parent and owner.Parent:FindFirstChild("RayfieldGen2"))
+    if module and module:IsA("ModuleScript") then return require(module) end
+    assert(type(loadstring) == "function", "Trong Studio: thêm ModuleScript RayfieldGen2 vào ReplicatedStorage")
+    local source = game:HttpGet("https://sirius.menu/gen2")
+    assert(type(source) == "string" and #source > 100, "Rayfield Gen2 không trả về mã thư viện")
+    local compiled, message = loadstring(source, "RayfieldGen2")
+    assert(compiled, message)
+    return compiled()
+end
+
+function ui.setText(key, text)
+    if ui.lastText[key] == text then return end
+    ui.lastText[key] = text
+    local control = ui[key]
+    if control and type(control.Set) == "function" then control:Set(text) end
+end
+function ui.update()
+    if not ui.ready or not ui.window or ui.window.unloaded then return end
+    ui.setText("farmStatus",statusText)
+    ui.setText("targetStatus",currentTarget and (currentTarget.Name.." · HP "..tostring(math.floor(math.max(0,npcHealth(currentTarget))))) or "Đang tìm mobs / boss")
+    ui.setText("characterStatus",nativeUI.characterName or "Đang đọc hotbar")
+    ui.setText("skillStatus",smart.status and smart.status() or "Đang chuẩn bị")
+    if humanoid and humanoid.MaxHealth>0 and ui.hp then
+        ui.hp:Set(humanoid.Health/humanoid.MaxHealth*100)
+        ui.hp:SetText(string.format("%.0f / %.0f",humanoid.Health,humanoid.MaxHealth))
+    end
+    ui.setText("roundStatus",automation.status or "Đang chờ vòng chơi")
+    ui.setText("cardStatus",automation.cardStatus or "Chưa có lượt chọn card")
+    local status="RightCtrl: ẩn/hiện · Replay qua server: "..(persist.available and "tự tiếp tục" or "tùy executor")
+    for _,key in ipairs({"combat","follow","skill","cutscene","automation","ui"}) do
+        if notices[key] then status..="\n"..tostring(notices[key]);break end
+    end
+    ui.setText("diagnostic",status)
+end
+
+local function initializeUI()
+    local Rayfield=loadRayfield()
+    assert(type(Rayfield)=="table" and type(Rayfield.CreateWindow)=="function","Rayfield Gen2 API không hợp lệ")
+    if not alive then return end
+    local window=Rayfield:CreateWindow({name="SONIC PVE",subtitle="Farm mobs & boss",sidebarLayout=true,
+        theme="cobalt",showName="SONIC",locale="vi-vn"})
+    ui.window=window;ui.rawUnload=window.Unload
+    window.Unload=function(self)
+        if persist.disable then persist.disable() end
+        if not self.unloaded then ui.rawUnload(self) end
+        stopEvent:Fire()
+    end
+    local function toggle(tab,key,name,description,changed)
+        ui.controls[key]=tab:CreateToggle({name=name,description=description,value=settings[key],forgetState=true,
+            flag="sonic_"..key,callback=function(value)
+                if not alive then return end
+                settings[key]=value==true
+                if changed then changed(settings[key]) end
+                refreshControls()
+            end})
+    end
+    local function select(tab,key,name,options)
+        ui.controls[key]=tab:CreateDropdown({name=name,options=options,value={settings[key]},multiSelect=false,
+            forgetState=true,callback=function(values)
+                local value=type(values)=="table" and values[1] or values
+                if not alive or not table.find(options,value) then return end
+                settings[key]=value
+                if pursuit.reset then pursuit.reset() end
+                if key=="targetType" then currentTarget=nil end
+            end})
+    end
+    local farm=window:CreateTab({name="Farm",icon=93364949241311})
+    toggle(farm,"enabled","Tự farm mobs & boss","M1 bình thường kết hợp skill và né đòn.",function(enabled)
+        if not enabled and powers.stopFarm then powers.stopFarm();stopMotion() end
     end)
-    refresh()
-end
-local function dropdown(key, label, values)
-    rowOrder += 1
-    local container = create("Frame", body, {
-        Name = key,
-        LayoutOrder = rowOrder,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-        BackgroundTransparency = 1,
-    })
-    create("UIListLayout", container, { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder })
-    local button = rowButton(container, "Select", "")
-    button.LayoutOrder = 0
-    decorateButton(button)
-    local options = create("Frame", container, {
-        Name = "Options",
-        LayoutOrder = 1,
-        Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-        BackgroundTransparency = 1,
-        Visible = false,
-    })
-    create("UIListLayout", options, { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder })
-    local function refresh()
-        button.Text = label .. "    " .. tostring(settings[key]) .. "   v"
-    end
-    for index, value in ipairs(values) do
-        local option = rowButton(options, "Option" .. index, "    " .. tostring(value))
-        option.LayoutOrder = index
-        decorateButton(option)
-        connect(option.Activated, function()
-            settings[key] = value
-            if key == "targetMode" then currentTarget = nil end
-            options.Visible = false
-            refresh()
-        end)
-    end
-    connect(button.Activated, function() options.Visible = not options.Visible end)
-    refresh()
+    select(farm,"targetType","Mục tiêu",{"Tất cả","Chỉ mobs","Chỉ boss"})
+    select(farm,"followMode","Kiểu di chuyển",{"Bám sau lưng","Thẳng trên đầu","Tự động né đòn"})
+    toggle(farm,"skills","Tự dùng skill thông minh","Đọc hotbar hiện tại; ưu tiên AoE, sát thương và cooldown.",function()
+        if smart.reset then smart.reset() end
+    end)
+    toggle(farm,"dodge","Né đòn chủ động","Chọn góc ít bị đánh; rút ra khi nhận diện chiêu diện rộng.")
+    toggle(farm,"protectHP","Tự nghỉ hồi HP","Rút khi dưới 35%, quay lại khi đạt 65% HP.")
+    ui.farmStatus=farm:CreateText({name="Hoạt động",text="Đang kết nối..."})
+    ui.targetStatus=farm:CreateText({name="Mục tiêu",text="Đang tìm quái"})
+    ui.characterStatus=farm:CreateText({name="Bộ skill",text="Đang đọc hotbar"})
+    ui.skillStatus=farm:CreateText({name="Skill",text="Đang chờ"})
+    ui.hp=farm:CreateProgress({name="HP",range={0,100},value=100})
+    local extra=window:CreateTab({name="Tự động & tiện ích",icon="repeat"})
+    toggle(extra,"autoCards","Tự chọn card","Chọn card từ lượt hiện tại; không mua reroll.")
+    toggle(extra,"preferGems","Ưu tiên card tăng thưởng gem","Không có card gem thì ưu tiên tăng tốc dọn quái.")
+    toggle(extra,"autoReplay","Replay khi thắng hoặc thua","Tự bỏ phiếu Replay; tôn trọng phiếu về sảnh do bạn chọn.")
+    toggle(extra,"skipBossCutscene","Bỏ qua camera cutscene boss","Chặn camera mở màn/chuyển phase khi nhận diện được.")
+    toggle(extra,"fly","Bay thủ công · Alt+F","Tạm dừng farm khi tự điều khiển bay.",function(value)
+        if powers.setFlight then powers.setFlight(value) end
+    end)
+    ui.roundStatus=extra:CreateText({name="Vòng chơi",text="Đang chờ"})
+    ui.cardStatus=extra:CreateText({name="Card",text="Đang chờ"})
+    ui.diagnostic=extra:CreateText({name="Trạng thái",text="Đang kết nối..."})
+    extra:CreateButton({name="Bỏ qua cutscene hiện tại",callback=function()
+        if cutscenes.skipNow then cutscenes.skipNow() end
+    end})
+    extra:CreateButton({name="Lưu báo cáo",callback=function() if telemetry.export then telemetry.export() end end})
+    extra:CreateButton({name="Dừng toàn bộ và đóng",callback=function()
+        if persist.disable then persist.disable() end
+        stopEvent:Fire()
+    end})
+    ui.ready=true
 end
 
-toggle("enabled", "Farm mob / boss")
-rowOrder += 1
-create("TextLabel", body, {
-    Name = "RecoveryRule",
-    LayoutOrder = rowOrder,
-    Size = UDim2.new(1, 0, 0, 34),
-    BackgroundTransparency = 1,
-    Text = "HP < 30% · lên cao | HP >= 60% · farm tiếp",
-    TextWrapped = true,
-    Font = Enum.Font.Gotham,
-    TextSize = 12,
-    TextColor3 = palette.muted,
-})
-dropdown("level", "Mức hoạt động · Lv", { 1, 2, 3, 4, 5 })
-dropdown("targetMode", "Chọn mục tiêu", { "Đám đông", "Boss trước", "Máu thấp" })
-toggle("behind", "Teleport sau lưng mob / boss")
-toggle("gather", "Dẫn quái về điểm tập kết")
-toggle("attack", "M1 / đánh thường")
-toggle("skills", "Dùng skill theo cooldown")
-toggle("dodge", "Né khi NPC ra chiêu")
-toggle("retreat", "Bay lên khi hết skill")
-toggle("aura", "Aura · tự đánh quái ở gần [" .. powerHotkey("R") .. "]")
-toggle("ranged", "M1 tầm xa · cần server kỹ năng")
-toggle("fly", "Bay tự do [" .. powerHotkey("F") .. "] · tạm ngưng farm")
-dropdown("flySpeed", "Tốc độ bay · studs/s", { 60, 120, 180 })
-local function actionButton(name, label, callback)
-    rowOrder += 1
-    local button = rowButton(body, name, label)
-    button.LayoutOrder = rowOrder
-    decorateButton(button)
-    connect(button.Activated, callback)
+function ui.start()
+    local worker = task.defer(function()
+        local ok, message = pcall(initializeUI)
+        if not ok and alive then
+            notice("ui", tostring(message):sub(1, 240))
+            warn("[SonicPVE] Rayfield Gen2: " .. tostring(message))
+            local label = create("TextLabel", gui, { Size = UDim2.fromOffset(520, 110),
+                Position = UDim2.new(0.5, -260, 0.5, -55), BackgroundColor3 = Color3.fromRGB(20, 27, 40),
+                TextColor3 = Color3.fromRGB(235, 240, 250), TextSize = 16, TextWrapped = true,
+                Text = "Không nạp được Rayfield Gen2.\nTrong Studio, thêm ModuleScript RayfieldGen2 vào ReplicatedStorage.\nXem Output để biết nguyên nhân." })
+            create("UICorner", label, { CornerRadius = UDim.new(0, 12) })
+        end
+    end)
+    table.insert(workers, worker)
 end
-actionButton("PullNPCs", "Hút quái [" .. powerHotkey("G") .. "] · cần server kỹ năng", function()
-    if powers.pull then powers.pull() end
-end)
-actionButton("Blink", "Dịch chuyển theo hướng nhìn [" .. powerHotkey("T") .. "]", function()
-    if powers.blink then powers.blink() end
-end)
-actionButton("RangedStrike", "Đánh M1 tầm xa · cần server kỹ năng", function()
-    if powers.strike then powers.strike() end
-end)
-actionButton("ReloadAdapter", "Thử nạp lại adapter của game", function()
-    if powers.reloadAdapters then powers.reloadAdapters() end
-end)
-rowOrder += 1
-local rally = rowButton(body, "Rally", "Đặt điểm tập kết tại vị trí hiện tại")
-rally.LayoutOrder = rowOrder
-decorateButton(rally)
-connect(rally.Activated, function()
-    rallyPoint = root and root.Position or nil
-    gatherTarget = nil
-    nextGatherAt = nil
-    resetTeleport()
-    table.clear(lured)
-    notice("rally", "Đã cập nhật điểm tập kết")
-end)
-
-local function resize()
-    local camera = Workspace.CurrentCamera
-    if not camera then return end
-    local viewport = camera.ViewportSize
-    panel.Size = UDim2.fromOffset(math.min(356, math.max(220, viewport.X - 28)),
-        math.min(558, math.max(230, viewport.Y - 70)))
+function ui.destroy()
+    ui.ready = false
+    if ui.window and not ui.window.unloaded and ui.rawUnload then pcall(ui.rawUnload, ui.window) end
 end
-local cameraConnection
-local function bindCamera()
-    if cameraConnection then cameraConnection:Disconnect() end
-    local camera = Workspace.CurrentCamera
-    if camera then
-        cameraConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(resize)
-    end
-    resize()
-end
-connect(Workspace:GetPropertyChangedSignal("CurrentCamera"), bindCamera)
-bindCamera()
-local function showPanel(show)
-    panel.Visible = show
-    reopen.Visible = not show
-end
-connect(minimize.Activated, function() showPanel(false) end)
-connect(reopen.Activated, function() showPanel(true) end)
 connect(UserInputService.InputBegan, function(input, processed)
-    if not processed and not UserInputService:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.RightControl then
-        showPanel(not panel.Visible)
-    end
+    if not processed and not UserInputService:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.RightControl
+        and ui.window and not ui.window.unloaded then ui.window:ToggleHide() end
 end)
-do
-    local dragging, dragOrigin, panelOrigin, startPosition
-    header.Active = true
-    connect(header.InputBegan, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging, dragOrigin, panelOrigin = input, input.Position, panel.AbsolutePosition
-            startPosition = panel.Position
-        end
-    end)
-    connect(UserInputService.InputEnded, function(input)
-        if input == dragging or input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = nil end
-    end)
-    connect(UserInputService.InputChanged, function(input)
-        if not dragging or not Workspace.CurrentCamera then return end
-        if input ~= dragging and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-        local delta = input.Position - dragOrigin
-        local size, viewport = panel.AbsoluteSize, Workspace.CurrentCamera.ViewportSize
-        local x = math.clamp(panelOrigin.X + delta.X, 4, math.max(4, viewport.X - size.X - 4))
-        local y = math.clamp(panelOrigin.Y + delta.Y, 4, math.max(4, viewport.Y - size.Y - 4))
-        panel.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + x - panelOrigin.X,
-            startPosition.Y.Scale, startPosition.Y.Offset + y - panelOrigin.Y)
-    end)
-end
 
 -- Each dependency has an independent timeout so a missing server cannot hang UI.
 local function findPath(path)
@@ -465,11 +310,90 @@ end
 local dependencies = {
     Inputs = "Shared.Network.Inputs",
     Ability = "Client.Features.Ability.AbilityController",
+    Weapon = "Client.Features.Weapon.WeaponController",
     Hotbar = "Client.Features.Hotbar.HotbarController",
     Cooldown = "Client.Features.Cooldown.CooldownController",
     State = "Client.Features.State.StateController",
     Run = "PlaceClient.Features.RunController",
+    PVERun = "Shared.Network.PVERun",
+    Augments = "PlaceClient.Features.Augments",
+    AugmentData = "Shared.Data.PVE.Augments",
 }
+-- Reuse already loaded controller tables; never reinitialize the game's modules.
+local adapterSources = {}
+local cacheScan = { running = false, nextAt = 0 }
+local controllerNames = {
+    AbilityController = "Ability", WeaponController = "Weapon", HotbarController = "Hotbar",
+    CooldownController = "Cooldown", StateController = "State", RunController = "Run",
+}
+local requiredMethods = {
+    Ability = { "GetAbilityData", "ActivateAbility", "ReleaseAbility" },
+    Weapon = { "CanPlayerAttack", "UpdateWeapon" },
+    Hotbar = { "ActivateSlot", "SetKeybinds" },
+    Cooldown = { "Check", "CheckCharges" },
+    State = { "GetState", "AddClientState", "RemoveClientState" },
+    Run = { "Init", "Start" },
+}
+local function matchLoadedAdapter(value)
+    if type(value) ~= "table" then return nil end
+    local name = controllerNames[rawget(value, "Name")]
+    if name then
+        for _, method in ipairs(requiredMethods[name]) do
+            if type(rawget(value, method)) ~= "function" then return nil end
+        end
+        -- Ignore controller templates left behind by failed executor requires.
+        if name == "Run" and type(rawget(value, "Store")) ~= "table" then return nil end
+        if name == "State" and type(rawget(value, "States")) ~= "table" then return nil end
+        if name == "Hotbar" and (type(rawget(value, "CurrentHotbar")) ~= "table"
+            or #rawget(value, "CurrentHotbar") == 0) then return nil end
+        if name == "Weapon" and type(rawget(value, "WeaponData")) ~= "table" then return nil end
+        if name == "Ability" and (type(rawget(value, "AbilityData")) ~= "table"
+            or next(rawget(value, "AbilityData")) == nil) then return nil end
+        return name
+    end
+    local attack, jump, block = rawget(value, "Attack"), rawget(value, "Jump"), rawget(value, "Block")
+    if type(attack) == "table" and type(rawget(attack, "send")) == "function"
+        and type(jump) == "table" and type(rawget(jump, "send")) == "function"
+        and type(block) == "table" and type(rawget(block, "send")) == "function"
+        and rawget(value, "RailAttack") then return "Inputs" end
+    local pick, decision, summary = rawget(value, "AugmentPick"), rawget(value, "RunDecision"), rawget(value, "RunSummary")
+    if type(pick) == "table" and type(rawget(pick, "send")) == "function"
+        and type(decision) == "table" and type(rawget(decision, "send")) == "function"
+        and type(summary) == "table" and type(rawget(summary, "listen")) == "function" then return "PVERun" end
+    if type(rawget(value, "Definitions")) == "table" and type(rawget(value, "Order")) == "table"
+        and type(rawget(value, "Resolve")) == "function" and type(rawget(value, "ListForTier")) == "function" then return "AugmentData" end
+    return nil
+end
+local function refreshLoadedAdapters()
+    local now = os.clock()
+    if type(getgc) ~= "function" or cacheScan.disabled or cacheScan.running or now < cacheScan.nextAt then return end
+    local needed = false
+    for _, name in ipairs({ "Inputs", "Ability", "Hotbar", "Cooldown", "State", "Run", "PVERun", "AugmentData" }) do
+        if not modules[name] then needed = true; break end
+    end
+    if not needed then return end
+    cacheScan.running, cacheScan.nextAt = true, now + 10
+    local worker = task.defer(function()
+        local ok, values = pcall(getgc, true)
+        if ok and type(values) == "table" then
+            local tableCount = 0
+            for index, value in ipairs(values) do
+                if not alive then break end
+                if type(value) == "table" then tableCount += 1 end
+                local matched, name = pcall(matchLoadedAdapter, value)
+                if matched and name and not modules[name] then
+                    modules[name], loadErrors[name], adapterSources[name] = value, nil, "loaded-cache"
+                end
+                if index % 1000 == 0 then task.wait() end
+            end
+            cacheScan.disabled = tableCount == 0
+        end
+        cacheScan.running = false
+    end)
+    table.insert(workers, worker)
+end
+
+
 local dependencyWorkers = {}
 local function loadDependency(name, path)
     if dependencyWorkers[name] then pcall(task.cancel, dependencyWorkers[name]) end
@@ -481,15 +405,20 @@ local function loadDependency(name, path)
             task.wait(0.25)
             instance = findPath(path)
         end
-        if not alive then return end
+        if not alive or modules[name] then return end
         if not instance or not instance:IsA("ModuleScript") then
             loadErrors[name] = "Thiếu module " .. path
             return
         end
-        local ok, value = pcall(require, instance)
-        if alive then
+        local loader = require
+        if type(getrenv) == "function" then
+            local envOK, env = pcall(getrenv)
+            if envOK and type(env) == "table" and type(env.require) == "function" then loader = env.require end
+        end
+        local ok, value = pcall(loader, instance)
+        if alive and not modules[name] then
             if ok and type(value) == "table" then
-                modules[name] = value
+                modules[name], adapterSources[name] = value, "require"
             else
                 loadErrors[name] = tostring(value):sub(1, 160)
             end
@@ -504,7 +433,20 @@ local function loadDependency(name, path)
         end
     end))
 end
+local function retryDependencies()
+    refreshLoadedAdapters()
+    for name, path in pairs(dependencies) do
+        local worker = dependencyWorkers[name]
+        local errorText = loadErrors[name] or ""
+        local permanent = errorText:find("non-RobloxScript", 1, true) or errorText:find("experienced an error while loading", 1, true)
+        if not modules[name] and not permanent and (not worker or coroutine.status(worker) == "dead") then
+            loadDependency(name, path)
+        end
+    end
+end
 powers.reloadAdapters = function()
+    refreshLoadedAdapters()
+    if powers.retryCombat then powers.retryCombat() end
     for name, path in pairs(dependencies) do
         if not modules[name] then loadDependency(name, path) end
     end
@@ -512,33 +454,67 @@ end
 powers.reloadAdapters()
 
 local function releaseSkill()
-    if activeSkill and modules.Ability then
+    if activeSkill and not activeSkill.uiKey and modules.Ability then
         guarded("skill", function() modules.Ability:ReleaseAbility(activeSkill.name) end)
     end
     activeSkill = nil
 end
+-- The live Xeno test verified VirtualInputManager. It lets the original input
+-- handler run even when requiring the game's packet modules fails.
+local inputRoute = { release = nil, name = nil }
 local function setAttack(enabled)
     if heldAttack == enabled then return end
-    if not modules.Inputs or not modules.Inputs.Attack or type(modules.Inputs.Attack.send) ~= "function" then
-        if enabled then notice("attack", "M1 chờ adapter Inputs của game")
-        else heldAttack = false end
+    if enabled and UserInputService:GetFocusedTextBox() then return end
+    local ok, failure
+    if not enabled then
+        if inputRoute.release then ok, failure = pcall(inputRoute.release)
+        else ok = true end
+        if ok then inputRoute.release = nil end
+    else
+        local camera = Workspace.CurrentCamera
+        local serviceOK, virtual = pcall(game.GetService, game, "VirtualInputManager")
+        if serviceOK and camera then
+            local view = camera.ViewportSize
+            local x, y = math.floor(view.X * 0.85), math.floor(view.Y * 0.55)
+            if nativeUI.inputPoint then x,y = nativeUI.inputPoint(camera) end
+            local function send(down)
+                assert(x and y, "Không có vùng input trống ngoài menu") virtual:SendMouseButtonEvent(x, y, 0, down, game, 0) end
+            ok, failure = pcall(send, true)
+            if ok then
+                inputRoute.name = "VirtualInputManager"
+                inputRoute.release = function() send(false) end
+            end
+        end
+        if not ok then
+            local packet = modules.Inputs and modules.Inputs.Attack
+            if packet and type(packet.send) == "function" then
+                ok, failure = pcall(function()
+                    packet.send({ enable = true,
+                        air = humanoid and os.clock() - lastTeleportSucceededAt > 0.15
+                            and humanoid.FloorMaterial == Enum.Material.Air or nil })
+                end)
+                if ok then
+                    inputRoute.name = "Inputs"
+                    inputRoute.release = function() packet.send({ enable = false }) end
+                end
+            end
+        end
+    end
+    if not ok then
+        notice("attack", "Chưa gửi được M1: " .. tostring(failure or "thiếu input adapter"))
         return
     end
-    local ok = guarded("attack", function()
-        modules.Inputs.Attack.send({ enable = enabled,
-            air = enabled and humanoid and humanoid.FloorMaterial == Enum.Material.Air or nil })
-    end)
-    -- Track the actual send independently of cosmetic/local state changes.
-    -- Otherwise AddClientState errors can leave a successful M1 press latched.
-    if ok then heldAttack = enabled; notices.attack = nil end
-    if modules.State then guarded("state", function()
-        if enabled then
-            modules.State:AddClientState("jds")
-        else
-            modules.State:RemoveClientState("jds")
-        end
+    heldAttack = enabled
+    notices.attack = nil
+    telemetry.inputProvider = inputRoute.name
+    if enabled then telemetry.presses += 1 else telemetry.releases += 1 end
+    -- The real game handler already owns this state for virtual mouse input.
+    if inputRoute.name == "Inputs" and modules.State then guarded("state", function()
+        if enabled then modules.State:AddClientState("jds")
+        else modules.State:RemoveClientState("jds") end
     end) end
 end
+
 local function stopMotion()
     if positionAlign then positionAlign:Destroy() end
     if orientationAlign then orientationAlign:Destroy() end
@@ -562,12 +538,13 @@ local function setCharacter(value)
     resetRecovery()
     table.clear(skillRetryAt)
     lastSkillAttemptAt = -math.huge
+    if smart.reset then smart.reset() end
+    if pursuit.reset then pursuit.reset() end
+    if nativeUI.resetCombat then nativeUI.resetCombat() end
     character = value
     humanoid, root = nil, nil
-    rallyPoint, currentTarget, gatherTarget = nil, nil, nil
-    nextGatherAt = nil
+    currentTarget = nil
     resetTeleport()
-    table.clear(lured)
 end
 connect(player.CharacterAdded, setCharacter)
 connect(player.CharacterRemoving, function() setCharacter(nil) end)
@@ -590,7 +567,7 @@ local function characterReady()
     if not healthConnection then
         local watched = humanoid
         local function healthChanged()
-            if not alive or not settings.enabled or settings.fly or humanoid ~= watched then return end
+            if not alive or not settings.enabled or not settings.protectHP or settings.fly or humanoid ~= watched then return end
             guarded("recovery", function()
                 if watched.Health <= 0 then
                     setAttack(false)
@@ -605,10 +582,9 @@ local function characterReady()
         healthConnection = watched.HealthChanged:Connect(healthChanged)
         maxHealthConnection = watched:GetPropertyChangedSignal("MaxHealth"):Connect(healthChanged)
     end
-    rallyPoint = rallyPoint or root.Position
     return true
 end
-local function npcHealth(model)
+npcHealth = function(model)
     local health = model:GetAttribute("NPCHealth")
     local npcHumanoid = model:FindFirstChildOfClass("Humanoid")
     if type(health) ~= "number" then health = npcHumanoid and npcHumanoid.Health or 0 end
@@ -630,6 +606,7 @@ end
 local function trackNPC(instance)
     if instance:IsA("Model") and not Players:GetPlayerFromCharacter(instance) then
         candidates[instance] = true
+        if cutscenes.watch then cutscenes.watch(instance) end
     end
 end
 local npcTags = { "RegisteredNPC", "AbilityNPC" }
@@ -669,84 +646,55 @@ end
 for _, folder in ipairs(Workspace:GetChildren()) do watchNPCFolder(folder) end
 connect(Workspace.ChildAdded, watchNPCFolder)
 
-local function selectTarget(preset, now)
-    local best, bestDistance, count = nil, math.huge, 0
-    local gatherBest, gatherDistance = nil, 0
-    local runState = modules.Run and modules.Run.Store and modules.Run.Store:GetState()
-    local snapshot = runState and runState.snapshot
-    local eligible = {}
-    local locked = false
-    local origin = settings.behind and root.Position or rallyPoint
-    local directPull = settings.gather and powers.available and powers.available()
-    if directPull then gatherTarget, nextGatherAt = nil, nil end
-    local bossAvailable = false
+local function selectTarget(preset, _now)
+    local eligible, count = {}, 0
+    local run
+    if modules.Run and modules.Run.Store and type(modules.Run.Store.GetState) == "function" then
+        local ok, value = pcall(function() return modules.Run.Store:GetState() end)
+        if ok and type(value) == "table" then run = value end
+    end
+    local snapshot = run and run.snapshot
     for model in pairs(candidates) do
-        if not model:IsDescendantOf(Workspace) then
+        if not model:IsDescendantOf(Workspace) or not hasNPCSource(model) then
             candidates[model] = nil
             continue
         end
-        if not npcAlive(model) then continue end
         local part = npcRoot(model)
-        if not part then continue end
-        local distance = (part.Position - origin).Magnitude
-        if distance > preset.radius then continue end
-        local npcRunId = model:GetAttribute("NPCRunId")
-        if snapshot and npcRunId and snapshot.runId ~= npcRunId then continue end
+        if not part or not npcAlive(model) then continue end
+        local distance = (part.Position - root.Position).Magnitude
+        if distance > settings.farmRange then continue end
+        local runId = model:GetAttribute("NPCRunId")
+        if snapshot and runId and snapshot.runId ~= runId then continue end
+        local boss=model:GetAttribute("NPCBossTitle")~=nil or model:GetAttribute("NPCBossPhase")~=nil
+        if settings.targetType=="Chỉ mobs" and boss or settings.targetType=="Chỉ boss" and not boss then continue end
         count += 1
-        if model:GetAttribute("NPCBossTitle") or model:GetAttribute("NPCBossPhase") then bossAvailable = true end
-        local score = (part.Position - root.Position).Magnitude
-        if model == currentTarget then locked = true end
-        table.insert(eligible, { model = model, part = part, distance = score })
-        if score < bestDistance then best, bestDistance = model, score end
-        if distance > 22 and distance > gatherDistance and (lured[model] or 0) <= now then
-            gatherBest, gatherDistance = model, distance
-        end
+        table.insert(eligible, { model = model, part = part, distance = distance,
+            boss = model:GetAttribute("NPCBossTitle") ~= nil or model:GetAttribute("NPCBossPhase") ~= nil })
     end
-    if settings.targetMode == "Boss trước" and bossAvailable and currentTarget
-        and not currentTarget:GetAttribute("NPCBossTitle") and not currentTarget:GetAttribute("NPCBossPhase") then locked = false end
-    if locked then
-        best = currentTarget
-    elseif #eligible > 0 then
-        table.sort(eligible, function(a, b) return a.distance < b.distance end)
-        local bestScore = -math.huge
-        -- A bounded set of nearby centers avoids an unbounded all-pairs scan.
-        for index = 1, math.min(32, #eligible) do
-            local entry = eligible[index]
-            local score = -entry.distance * 0.1
-            if settings.targetMode == "Máu thấp" then
-                score -= npcHealth(entry.model)
-            elseif settings.targetMode == "Boss trước" then
-                if entry.model:GetAttribute("NPCBossTitle") or entry.model:GetAttribute("NPCBossPhase") then
-                    score += 10000
-                end
-            else
-                for _, neighbor in ipairs(eligible) do
-                    if (neighbor.part.Position - entry.part.Position).Magnitude <= 22 then score += 100 end
-                end
+    table.sort(eligible, function(a, b)
+        if settings.targetMode == "Boss trước" and a.boss ~= b.boss then return a.boss end
+        return a.distance < b.distance
+    end)
+    local best, bestScore
+    for index = 1, math.min(32, #eligible) do
+        local entry = eligible[index]
+        local score = -entry.distance
+        if settings.targetMode == "Boss trước" and entry.boss then score += 100000 end
+        if settings.targetMode == "Máu thấp" then score -= npcHealth(entry.model) * 5 end
+        if settings.targetMode == "Đám đông" then
+            for _, neighbor in ipairs(eligible) do
+                if (neighbor.part.Position - entry.part.Position).Magnitude <= 22 then score += 100 end
             end
-            if score > bestScore then best, bestScore = entry.model, score end
         end
-    end
-    if settings.gather and not directPull and (not nextGatherAt or now >= nextGatherAt) and not gatherTarget and gatherBest then
-        gatherTarget = gatherBest
-        gatherUntil = now + 7
-    end
-    if gatherTarget then
-        local part = npcRoot(gatherTarget)
-        if now >= gatherUntil or not npcAlive(gatherTarget) or not part then
-            lured[gatherTarget] = now + 15
-            gatherTarget = nil
-            nextGatherAt = now + 7
-        elseif (root.Position - part.Position).Magnitude < 11 then
-            lured[gatherTarget] = now + 15
-            gatherTarget = nil
-            nextGatherAt = now + 7
-        end
+        -- Small hysteresis avoids switching every frame while allowing a newly
+        -- spawned boss or a much better cluster to take priority immediately.
+        if entry.model == currentTarget then score += 8 end
+        if not best or score > bestScore then best, bestScore = entry.model, score end
     end
     return best, count
 end
 
-local function moveTo(position, face, preset)
+local function moveTo(position, face, preset, pitch)
     if not positionAlign then
         savedAutoRotate = humanoid.AutoRotate
         humanoid.AutoRotate = false
@@ -772,7 +720,7 @@ local function moveTo(position, face, preset)
     humanoid:Move(Vector3.zero)
     positionAlign.Position = position
     positionAlign.MaxVelocity = preset.speed
-    local look = Vector3.new(face.X, position.Y, face.Z) - position
+    local look = (pitch and face or Vector3.new(face.X, position.Y, face.Z)) - position
     if look.Magnitude > 0.05 then
         orientationAlign.CFrame = CFrame.lookAt(Vector3.zero, look)
     end
@@ -889,91 +837,80 @@ local function recoveryDestination(preset)
     return nil
 end
 
-recoveryStep = function(now)
-    if not root or not root.Parent or not humanoid or humanoid.Health <= 0 or humanoid.MaxHealth <= 0 then return false end
-    local fraction = humanoid.Health / humanoid.MaxHealth
-    if not recovering and fraction >= RECOVERY.enterFraction then return false end
-    local preset = PRESETS[settings.level]
+recoveryStep=function(now)
+    if not root or not root.Parent or not humanoid or humanoid.Health<=0 or humanoid.MaxHealth<=0 then return false end
+    local fraction=humanoid.Health/humanoid.MaxHealth
+    if not recovering and fraction>=RECOVERY.enterFraction then return false end
     if not recovering then
-        recovering = true
-        recoveryOrigin = root.Position
-        recoveryForward = flatForward(root)
-        gatherTarget, nextGatherAt = nil, nil
-        resetTeleport()
-        setAttack(false)
-        releaseSkill()
-        stopMotion()
+        recovering=true;recoveryOrigin=root.Position;recoveryForward=flatForward(root)
+        resetTeleport();setAttack(false);releaseSkill();stopMotion()
     end
     setAttack(false)
-    if fraction >= RECOVERY.resumeFraction then
-        prepareQueries()
-        local landing
-        if settings.behind and currentTarget and npcAlive(currentTarget) then
-            local part = npcRoot(currentTarget)
-            if part then landing = behindDestination(currentTarget, part) end
+    if fraction>=RECOVERY.resumeFraction then
+        if not currentTarget or not npcAlive(currentTarget) then currentTarget=selectTarget(FARM,now) end
+        local part=currentTarget and npcRoot(currentTarget)
+        local landing=part and pursuit.destination and pursuit.destination(currentTarget,part,nil,false)
+        if not landing then
+            prepareQueries()
+            landing=groundedFrame(recoveryOrigin,recoveryForward,12,512,recoveryOrigin.Y+5)
         end
-        landing = landing or groundedFrame(recoveryOrigin, recoveryForward, 8, 512, recoveryOrigin.Y + 1)
         if landing then
-            stopMotion()
-            moveRoot(landing)
-            resetRecovery()
-            resetTeleport()
-            lastTeleportAt, lastTeleportSucceededAt = now, now
-            notices.recovery = nil
-            statusText = "HP đã hồi · tiếp tục farm"
-            return false
+            stopMotion();moveRoot(landing);resetRecovery();resetTeleport()
+            if pursuit.reset then pursuit.reset() end
+            notices.recovery=nil;statusText="HP đã hồi · tiếp tục farm";return false
         end
-        statusText = "HP đã hồi · chờ điểm đáp an toàn"
+        statusText="HP đã hồi · chờ mục tiêu / điểm đáp an toàn"
     else
-        statusText = string.format("Nghỉ hồi HP %.0f%% / 60%% · chờ hồi máu từ game", fraction * 100)
+        statusText=string.format("Hồi HP %.0f%% / 65%%",fraction*100)
     end
-    local displaced = recoveryAnchor and (root.Position - recoveryAnchor).Magnitude > RECOVERY.displacement
-    if (not recoveryAnchor or displaced) and now - lastRecoveryAttemptAt >= RECOVERY.retryInterval then
-        lastRecoveryAttemptAt = now
-        local frame = recoveryDestination(preset)
-        if frame then
-            stopMotion()
-            moveRoot(frame)
-            recoveryAnchor = frame.Position
-            notices.recovery = nil
-        else
-            notice("recovery", "Chưa có điểm trên cao đủ khoảng trống · đang thử lại")
-        end
+    if (not recoveryAnchor or (root.Position-recoveryAnchor).Magnitude>RECOVERY.displacement)
+        and now-lastRecoveryAttemptAt>=RECOVERY.retryInterval then
+        lastRecoveryAttemptAt=now
+        local frame=recoveryDestination(FARM)
+        if frame then stopMotion();moveRoot(frame);recoveryAnchor=frame.Position;notices.recovery=nil
+        else notice("recovery","Đang tìm chỗ nghỉ trên cao") end
     end
-    if recoveryAnchor then
-        moveTo(recoveryAnchor, recoveryAnchor + recoveryForward, preset)
-    end
+    if recoveryAnchor then moveTo(recoveryAnchor,recoveryAnchor+recoveryForward,FARM) end
     return true
 end
 
-local function skillAvailability()
-    if not modules.Hotbar or not modules.Ability or not modules.Cooldown then return {}, 0 end
+local function skillAvailability(ignoreCastLock)
+    if not modules.Hotbar or not modules.Ability or not modules.Cooldown
+        or type(modules.Ability.GetAbilityData) ~= "function" then
+        if nativeUI.getSkills then return nativeUI.getSkills(os.clock(),ignoreCastLock) end
+        return {}, 0
+    end
     local ready, total = {}, 0
     for index, slot in ipairs(modules.Hotbar.CurrentHotbar or {}) do
         if index > 10 then break end
-        if slot.Type ~= "Skill" or slot.Locked then continue end
-        local data = modules.Ability:GetAbilityData(slot.Name)
-        if not data then continue end
-        total += 1
-        local hotbar = slot.Settings or data.HotbarSettings or {}
-        local cooldown = data.CooldownName or slot.Name
-        local charges = 1
-        if character:GetAttribute("Energy") and hotbar.CECDName and not player:GetAttribute("TojiCESwapLocked") then
-            cooldown = hotbar.CECDName
-            charges = hotbar.CECharges or 1
+        if type(slot) ~= "table" or slot.Type ~= "Skill" or slot.Locked or type(slot.Name) ~= "string" then continue end
+        local ok, data, blocked = pcall(function()
+            local value = modules.Ability:GetAbilityData(slot.Name)
+            if type(value) ~= "table" then return nil end
+            local hotbar = slot.Settings or value.HotbarSettings or {}
+            local cooldown, charges = value.CooldownName or slot.Name, 1
+            if character:GetAttribute("Energy") and hotbar.CECDName and not player:GetAttribute("TojiCESwapLocked") then
+                cooldown, charges = hotbar.CECDName, hotbar.CECharges or 1
+            end
+            if charges > 1 then return value, modules.Cooldown:CheckCharges(cooldown, charges) end
+            return value, modules.Cooldown:Check(cooldown)
+        end)
+        if not ok then
+            notice("skill", "Skill " .. slot.Name .. ": " .. tostring(data):sub(1, 120))
+        elseif data then
+            total += 1
+            if not blocked then table.insert(ready, { index = index, name = slot.Name, data = data }) end
         end
-        local blocked
-        if charges > 1 then
-            blocked = modules.Cooldown:CheckCharges(cooldown, charges)
-        else
-            blocked = modules.Cooldown:Check(cooldown)
-        end
-        if not blocked then table.insert(ready, { index = index, name = slot.Name, data = data }) end
     end
     return ready, total
 end
 local function isCasting()
-    return activeSkill ~= nil or (modules.State and (modules.State:GetState("cst") or modules.State:GetState("hld")))
+    if activeSkill then return true end
+    if modules.State and type(modules.State.GetState) == "function" then
+        local ok, blocked = pcall(function() return modules.State:GetState("cst") or modules.State:GetState("hld") end)
+        if ok and blocked then return true end
+    end
+    return nativeUI.isCasting and nativeUI.isCasting() or false
 end
 local PASSIVE_ACTIONS = { Idle = true, Run = true, Walk = true, Block = true,
     Stun = true, Spawn = true, Death = true, Dead = true }
@@ -1036,8 +973,14 @@ do
         return bridge.remote ~= nil and bridge.remote.Parent ~= nil and bridge.kit
             and bridge.kit:GetAttribute("Ready") == true
     end
+    function powers.combatAvailable()
+        return powers.available() and not bridge.damageBlocked
+    end
+    function powers.retryCombat()
+        bridge.damageBlocked, bridge.farmRequest = nil, nil
+    end
     function powers.range()
-        local range = powers.available() and tonumber(bridge.kit:GetAttribute("M1Range")) or nil
+        local range = powers.combatAvailable() and tonumber(bridge.kit:GetAttribute("M1Range")) or nil
         return finite(range) and math.clamp(range, 1, 200) or 9
     end
     local function cast(action, value, fallbackCooldown)
@@ -1061,6 +1004,9 @@ do
     function powers.resetBridge()
         if bridge.aura then send("Aura", false) end
         if bridge.flying then send("Fly", false) end
+        if powers.batchAvailable and powers.batchAvailable() then send("Farm", { enabled = false, mode = "Auto" }) end
+        bridge.farmRequest = nil
+        bridge.farming = false
         bridge.aura, bridge.flying = false, false
         bridge.nextAuraSync = 0
         table.clear(bridge.cooldowns)
@@ -1081,6 +1027,11 @@ do
                 if not alive or type(packet) ~= "table" then return end
                 if packet.kind == "State" then
                     bridge.aura, bridge.flying = packet.aura == true, packet.flying == true
+                    if type(packet.farming) == "boolean" then bridge.farming = packet.farming end
+                elseif packet.kind == "CombatUnavailable" then
+                    bridge.damageBlocked, bridge.farming, bridge.farmRequest = true, false, nil
+                    send("Farm", { enabled = false, mode = "Auto" })
+                    notice("powers", packet.message or "Đang chuyển sang M1 gốc của game")
                 elseif packet.kind == "Cast" and type(packet.action) == "string" and finite(packet.readyAt) then
                     bridge.cooldowns[packet.action] = packet.readyAt
                     if packet.action == "Pull" then notice("powers", "Đã hút " .. tostring(packet.count or 0) .. " quái") end
@@ -1152,11 +1103,12 @@ do
     end)
     connect(UserInputService.WindowFocusReleased, function()
         focused = false
+        setAttack(false)
         hold.up, hold.down = false, false
         table.clear(touch)
         if settings.fly then send("Move", Vector3.zero) end
     end)
-    connect(UserInputService.WindowFocused, function() focused = true end)
+    connect(UserInputService.WindowFocused, function() focused = true; setAttack(false) end)
 
     function powers.pull()
         if not characterReady() or recovering or settings.fly then return false end
@@ -1164,6 +1116,7 @@ do
     end
     function powers.strike(direction)
         if not characterReady() or recovering then return false end
+        if not powers.combatAvailable() then notice("powers", "M1 xa chưa được game hỗ trợ; dùng M1 gốc"); return false end
         local camera = Workspace.CurrentCamera
         direction = aimDirection(direction) or (UserInputService.MouseEnabled and aimDirection(mouse.UnitRay.Direction))
             or (camera and camera.CFrame.LookVector)
@@ -1203,23 +1156,27 @@ do
         notices.powers = nil
         return true
     end
-    function powers.localAura()
-        local nearest, nearestDistance
-        for model in pairs(candidates) do
-            local part = npcRoot(model)
-            if part and npcAlive(model) then
-                local distance = (part.Position - root.Position).Magnitude
-                if distance <= POWERS.meleeAuraRadius and (not nearestDistance or distance < nearestDistance) then
-                    nearest, nearestDistance = part, distance
-                end
+    function powers.batchAvailable()
+        return powers.combatAvailable() and bridge.kit:GetAttribute("SupportsBatchFarm") == true
+    end
+    function powers.syncFarm(active)
+        local mode = settings.combatMode == "Kill aura" and "Aura" or (settings.combatMode == "M1 tầm xa" and "M1" or "Auto")
+        local desired = active and settings.combatMode ~= "M1 + skill gốc" and not automation.paused
+            and player:GetAttribute("AbilityKitDisabled") ~= true
+        if not powers.batchAvailable() then return false end
+        local key = tostring(desired) .. mode .. tostring(settings.farmRange)
+        local now = os.clock()
+        if key ~= bridge.farmRequest or (desired ~= bridge.farming and now - (bridge.lastFarmSend or 0) >= 1) then
+            if send("Farm", { enabled = desired, mode = mode, radius = settings.farmRange }) then
+                bridge.farmRequest, bridge.lastFarmSend = key, now
             end
         end
-        if nearest then
-            local face = Vector3.new(nearest.Position.X, root.Position.Y, nearest.Position.Z)
-            if (face - root.Position).Magnitude > 0.01 then root.CFrame = CFrame.lookAt(root.Position, face) end
-        end
-        setAttack(settings.attack and nearest ~= nil and not isCasting())
-        statusText = nearest and "Aura · dùng M1 gốc ở cự ly gần" or "Aura · chờ quái trong tầm M1 gốc"
+        return desired and bridge.farming == true
+    end
+    function powers.stopFarm()
+        powers.syncFarm(false)
+        if bridge.aura then send("Aura", false) end
+        setAttack(false)
     end
     function powers.step(now)
         probe(now)
@@ -1227,7 +1184,9 @@ do
         down.Visible = up.Visible
         if powers.available() and now >= bridge.nextAuraSync then
             bridge.nextAuraSync = now + 0.5
-            local desired = settings.aura and not recovering and root ~= nil and humanoid ~= nil
+            local desired = settings.enabled and settings.combatMode ~= "M1 + skill gốc"
+                and powers.combatAvailable() and not powers.batchAvailable() and not automation.paused and not settings.fly
+                and not recovering and root ~= nil and humanoid ~= nil
                 and humanoid.Health > 0 and player:GetAttribute("AbilityKitDisabled") ~= true
             if desired ~= bridge.aura then send("Aura", desired) end
             if not settings.fly and bridge.flying then send("Fly", false) end
@@ -1253,6 +1212,8 @@ do
                 + (hold.up and 1 or 0) - (hold.down and 1 or 0))
             if move.Magnitude > 1 then move = move.Unit end
         end
+        local requestedSpeed = tonumber(settings.flySpeed)
+        requestedSpeed = finite(requestedSpeed) and math.clamp(requestedSpeed, 40, 240) or POWERS.flySpeed
         local velocity, orientation, speed
         if powers.available() then
             if flight then powers.stopFlight(); lastFlyRequest = -math.huge end
@@ -1262,20 +1223,32 @@ do
             end
             velocity = root:FindFirstChild("AbilityFlightVelocity")
             orientation = root:FindFirstChild("AbilityFlightOrientation")
-            speed = tonumber(bridge.kit:GetAttribute("FlySpeed")) or POWERS.flySpeed
-            if now - lastMove >= 1 / POWERS.inputRate then send("Move", move); lastMove = now end
+            local maximum = tonumber(bridge.kit:GetAttribute("FlySpeed"))
+            maximum = finite(maximum) and math.clamp(maximum, 1, 300) or POWERS.flySpeed
+            speed = math.min(requestedSpeed, maximum)
+            -- Move accepts analog magnitude; scale it so the server and local
+            -- prediction both use the selected speed within the server limit.
+            if now - lastMove >= 1 / POWERS.inputRate then
+                send("Move", move * (speed / maximum))
+                lastMove = now
+            end
         else
             if flight and flight.root ~= root then powers.stopFlight() end
             if not flight then createFlight() end
             velocity, orientation = flight.velocity, flight.orientation
-            speed = math.clamp(tonumber(settings.flySpeed) or POWERS.flySpeed, 30, 240)
+            speed = requestedSpeed
         end
         if velocity then velocity.VectorVelocity = move * speed end
         local forward = Vector3.new(camera.CFrame.LookVector.X, 0, camera.CFrame.LookVector.Z)
         if orientation and forward.Magnitude > 0.01 then orientation.CFrame = CFrame.lookAt(Vector3.zero, forward) end
     end
     function powers.mode()
-        return powers.available() and "Kỹ năng: đã kết nối server" or "Kỹ năng: M1 gốc · hút/M1 xa chờ server"
+        if bridge.damageBlocked then return "M1 gốc · cần adapter cho HP riêng của game" end
+        if powers.batchAvailable() then
+            return bridge.kit:GetAttribute("SupportsInstantKill") == true and "One-hit / farm theo cụm đã khả dụng"
+                or "Farm theo cụm đã khả dụng"
+        end
+        return powers.available() and "M1 xa + aura đã khả dụng" or "Đang dùng M1 và skill gốc của game"
     end
     function powers.cleanup()
         powers.stopFlight()
@@ -1285,7 +1258,7 @@ do
         ContextActionService:UnbindAction("SonicPVEPowers")
     end
     ContextActionService:BindActionAtPriority("SonicPVERangedM1", function(_, inputState)
-        if not alive or not settings.ranged or UserInputService:GetFocusedTextBox() then return Enum.ContextActionResult.Pass end
+        if not alive or settings.combatMode ~= "M1 tầm xa" or not powers.combatAvailable() or UserInputService:GetFocusedTextBox() then return Enum.ContextActionResult.Pass end
         if inputState == Enum.UserInputState.Begin then powers.strike() end
         return Enum.ContextActionResult.Sink
     end, false, Enum.ContextActionPriority.High.Value + 100, Enum.UserInputType.MouseButton1)
@@ -1303,7 +1276,7 @@ do
         if inputState == Enum.UserInputState.Begin then
             shortcutHeld[input.KeyCode] = true
             if input.KeyCode == Enum.KeyCode.F then powers.setFlight(not settings.fly)
-            elseif input.KeyCode == Enum.KeyCode.R then settings.aura = not settings.aura; refreshControls()
+            elseif input.KeyCode == Enum.KeyCode.R then settings.combatMode = "Kill aura"; settings.enabled = not settings.enabled; refreshControls()
             elseif input.KeyCode == Enum.KeyCode.G then powers.pull()
             elseif input.KeyCode == Enum.KeyCode.T then powers.blink() end
         end
@@ -1312,167 +1285,1215 @@ do
         Enum.KeyCode.F, Enum.KeyCode.R, Enum.KeyCode.G, Enum.KeyCode.T)
 end
 
-local function combatStep(now)
-    if activeSkill and now >= activeSkill.releaseAt then releaseSkill() end
-    if not characterReady() then
-        setAttack(false)
-        releaseSkill()
-        stopMotion()
-        resetRecovery()
-        statusText = "Đang chờ nhân vật"
-        return
+-- Card/replay schemas were read from Shared.Network.PVERun and the game's
+-- Augments/RunController. No paid reroll or purchase request is issued here.
+do
+    local cache = { snapshot = nil, offer = nil, summary = nil, decision = nil, held = nil }
+    local packetModule, subscriptions = nil, {}
+    local offerKey, pickRequest, replayRequest, currentRun
+    local nextPickAt = 0
+    local function finite(value)
+        return type(value) == "number" and value == value and math.abs(value) < math.huge
     end
-    if settings.fly or now < powers.pauseUntil then
-        setAttack(false)
-        releaseSkill()
-        stopMotion()
-        resetRecovery()
-        statusText = settings.fly and ("Bay tự do · WASD / Space / Ctrl · " .. powerHotkey("F") .. " để hạ cánh")
-            or "Di chuyển tay · tạm ngưng farm"
-        return
-    end
-    if not settings.enabled then
-        releaseSkill()
-        stopMotion()
-        resetRecovery()
-        if settings.aura and not powers.available() then powers.localAura()
-        else
-            setAttack(false)
-            statusText = settings.aura and "Aura đang bật · farm tự động đã dừng" or "Đã dừng farm"
+    local function disconnectPackets()
+        for _, entry in ipairs(subscriptions) do
+            if type(entry.packet.getListeners) == "function" then
+                local listeners = entry.packet.getListeners()
+                local index = table.find(listeners, entry.callback)
+                if index then table.remove(listeners, index) end
+            elseif type(entry.connection) == "function" then pcall(entry.connection)
+            elseif entry.connection and type(entry.connection.Disconnect) == "function" then entry.connection:Disconnect() end
         end
-        return
+        table.clear(subscriptions)
     end
-    if recoveryStep(now) then return end
-    local preset = PRESETS[settings.level]
-    local rangedMode = settings.ranged and powers.available()
-    local usingBehind = settings.behind and not rangedMode
-    local count
-    local previousTarget = currentTarget
-    currentTarget, count = selectTarget(preset, now)
-    if previousTarget ~= currentTarget then setAttack(false) end
-    if not currentTarget then
+    local function subscribe(packet, callback)
+        if not packet or type(packet.listen) ~= "function" then return end
+        local wrapped = function(value) if alive and type(value) == "table" then callback(value) end end
+        local connection = packet.listen(wrapped)
+        table.insert(subscriptions, { packet = packet, callback = wrapped, connection = connection })
+    end
+    local function attach()
+        if not modules.PVERun or packetModule == modules.PVERun then return end
+        disconnectPackets()
+        packetModule = modules.PVERun
+        subscribe(packetModule.Snapshot, function(value)
+            if cache.snapshot and cache.snapshot.runId ~= value.runId then
+                cache.offer, cache.decision = nil, nil
+                if cache.summary and cache.summary.runId ~= value.runId then cache.summary = nil end
+            end
+            cache.snapshot = value
+        end)
+        subscribe(packetModule.RunSummary, function(value) cache.summary = value end)
+        subscribe(packetModule.DecisionState, function(value) cache.decision = value end)
+        subscribe(packetModule.AugmentOffer, function(value) cache.offer = value end)
+        subscribe(packetModule.AugmentRerolled, function(value)
+            if cache.offer and cache.offer.offerId == value.offerId then
+                cache.offer = table.clone(cache.offer)
+                cache.offer.cards, cache.offer.tier = value.cards, value.tier
+            end
+        end)
+        subscribe(packetModule.AugmentState, function(value)
+            if value.userId == player.UserId then cache.held = value.held end
+        end)
+        subscribe(packetModule.AugmentHealed, function(value)
+            if cache.offer and cache.offer.offerId == value.offerId then cache.offer = nil end
+        end)
+        subscribe(packetModule.AugmentRejected, function(value)
+            if pickRequest and pickRequest.offerId == value.offerId then
+                if value.code == "NoOffer" or value.code == "StaleOffer" or value.code == "Expired" then
+                    cache.offer = nil
+                    pickRequest.closed = true
+                else
+                    nextPickAt = os.clock() + (value.code == "RateLimited" and 1.5 or 0.5)
+                    pickRequest.sent = false
+                end
+                automation.cardStatus = "Lượt chọn chưa được nhận: " .. tostring(value.code)
+            end
+        end)
+    end
+    local function readStore()
+        local run = modules.Run
+        if run and run.Store and type(run.Store.GetState) == "function" then
+            local ok, state = pcall(function() return run.Store:GetState() end)
+            if ok and type(state) == "table" then return state end
+        end
+        return nil
+    end
+    local gemKeys = { GemBonus = true, GemsBonus = true, GemRewardBonus = true,
+        ExtraGems = true, RewardGems = true, GemRewards = true, GemsReward = true,
+        GemMultiplier = "multiplier", GemsMultiplier = "multiplier",
+        GemRewardMultiplier = "multiplier", GemDropMultiplier = "multiplier" }
+    function automation.isGemReward(definition)
+        if type(definition) ~= "table" then return false end
+        for _, data in ipairs({ definition, definition.Stats or {}, definition.Params or {}, definition.Rewards or {} }) do
+            for key, kind in pairs(gemKeys) do
+                local value = tonumber(data[key])
+                if finite(value) and value > (kind == "multiplier" and 1 or 0) then return true end
+            end
+        end
+        if type(definition.Rewards) == "table" and type(definition.Rewards.Gems) == "number"
+            and definition.Rewards.Gems > 0 then return true end
+        local text = string.lower(table.concat({ tostring(definition.Id or ""), tostring(definition.Name or ""),
+            tostring(definition.Description or "") }, " "))
+        if not text:find("gem", 1, true) then return false end
+        for _, negative in ipairs({ "cost", "spend", "consume", "lose", "pay", "purchase" }) do
+            if text:find(negative, 1, true) then return false end
+        end
+        for _, positive in ipairs({ "bonus", "extra", "reward", "more", "increase", "boost", "gain", "earn", "+" }) do
+            if text:find(positive, 1, true) then return true end
+        end
+        return false
+    end
+    local effectScore = { Culling = 45, ChainExorcism = 65, ExorcistsRhythm = 55,
+        CursedEcho = 65, CursedFinisher = 45, Momentum = 35, Adrenaline = 35, LimitBreak = 60 }
+    function automation.scoreCard(definition)
+        local stats = type(definition.Stats) == "table" and definition.Stats or {}
+        local function number(key) local value = tonumber(stats[key]); return finite(value) and value or 0 end
+        local score = number("Damage") * 1000 + number("M1Speed") * 1200 + number("AbilityHaste") * 4
+            + math.max(0, number("DamageFactor") - 1) * 1000 + math.max(0, -number("Cooldown")) * 500
+        score += effectScore[definition.Id] or 0
+        score += ({ Silver = 0, Gold = 4, Prismatic = 8 })[definition.Tier] or 0
+        if recovering then score += math.max(0, number("Recover")) * 100 end
+        return score
+    end
+    function automation.chooseCard(offer)
+        if type(offer) ~= "table" or type(offer.cards) ~= "table" then return nil end
+        local best
+        for index, card in ipairs(offer.cards) do
+            if type(card) ~= "table" or type(card.id) ~= "string" then continue end
+            local definition
+            if modules.AugmentData and type(modules.AugmentData.Resolve) == "function" then
+                local ok, value = pcall(modules.AugmentData.Resolve, card.id)
+                if ok and type(value) == "table" then definition = value end
+            end
+            definition = definition or { Id = card.id, Name = card.id }
+            local gem = automation.isGemReward(definition)
+            local score = automation.scoreCard(definition) + (settings.preferGems and gem and 1000000 or 0)
+            if not best or score > best.score then
+                best = { index = index, id = card.id, name = definition.Name or card.id, score = score, gem = gem }
+            end
+        end
+        return best
+    end
+    local function getOfferKey(offer, runId)
+        local ids = {}
+        for _, card in ipairs(offer.cards or {}) do table.insert(ids, tostring(card.id) .. ":" .. tostring(card.stacks)) end
+        return table.concat({ tostring(runId), tostring(offer.offerId), tostring(offer.pickNumber),
+            tostring(offer.endsAt), table.concat(ids, ",") }, "|")
+    end
+    local function selectCard(now, offer, state, runId)
+        if not settings.autoCards or type(offer) ~= "table" or not finite(offer.endsAt)
+            or Workspace:GetServerTimeNow() >= offer.endsAt or not finite(offer.offerId) then return end
+        local key = getOfferKey(offer, runId)
+        if key ~= offerKey then offerKey, pickRequest, nextPickAt = key, nil, now + 0.25 end
+        if now < nextPickAt or (pickRequest and (pickRequest.closed or pickRequest.attempts >= 4)) then return end
+        if state and (state.augmentPending or state.augmentRerolling or state.augmentOfferHidden
+            or (state.augmentReroll and state.augmentReroll.purchasing)) then return end
+        if pickRequest and pickRequest.sent then return end
+        local choice = automation.chooseCard(offer)
+        if not choice then return end
+        pickRequest = pickRequest or { offerId = offer.offerId, attempts = 0 }
+        nextPickAt = now + 0.5
+        local ok, sent = pcall(function()
+            if state and type(state.sendAugmentPick) == "function" then
+                state.sendAugmentPick(choice.index)
+                local nextState = readStore()
+                return nextState and nextState.augmentPending == choice.index
+            elseif not state and modules.PVERun and modules.PVERun.AugmentPick then
+                modules.PVERun.AugmentPick.send({ offerId = offer.offerId, index = choice.index })
+                return true
+            end
+            return false
+        end)
+        if ok and sent then
+            pickRequest.attempts += 1
+            pickRequest.sent = true
+            pickRequest.id = choice.id
+            automation.cardStatus = "Đã gửi chọn " .. choice.name .. (choice.gem and " · tăng gem" or " · ưu tiên DPS, không có card tăng gem")
+        elseif not ok then notice("automation", tostring(sent):sub(1, 160)) end
+    end
+    function automation.isWin(summary)
+        if type(summary) ~= "table" then return false end
+        if summary.cleared ~= nil then return summary.cleared == true end
+        return ({ Completed = true, Victory = true, Win = true, Won = true, Cleared = true, Success = true })[summary.outcome] == true
+    end
+    function automation.isFinished(summary)
+        if type(summary) ~= "table" then return false end
+        return type(summary.cleared) == "boolean" or ({ Completed = true, Failed = true,
+            Victory = true, Win = true, Won = true, Cleared = true, Success = true,
+            Defeat = true, Loss = true, Lost = true })[summary.outcome] == true
+    end
+    local function replay(now, summary, decision, state, snapshot)
+        if not settings.autoReplay or not automation.isFinished(summary) or type(summary.runId) ~= "string"
+            or summary.runId == "" or not finite(summary.decisionEndsAt) then return end
+        if snapshot and (snapshot.runId ~= summary.runId or snapshot.lifecycle == "Returning" or snapshot.lifecycle == "Closed") then return end
+        if Workspace:GetServerTimeNow() >= summary.decisionEndsAt then return end
+        if decision and type(decision.choices) == "table" then
+            for _, choice in ipairs(decision.choices) do
+                if choice.userId == player.UserId and (choice.choice == "Replay" or choice.choice == "Return") then
+                    automation.replayStatus = choice.choice == "Replay" and "Game đã nhận phiếu Replay" or "Bạn đã chọn về sảnh"
+                    return
+                end
+            end
+        end
+        if not replayRequest or replayRequest.runId ~= summary.runId then
+            replayRequest = { runId = summary.runId, attempts = 0, nextAt = now + 0.35 }
+        end
+        if now < replayRequest.nextAt or replayRequest.attempts >= 5 then return end
+        local sent = false
+        if state and type(state.sendDecision) == "function" then
+            sent = guarded("automation", function() state.sendDecision("Replay") end)
+        elseif modules.PVERun and modules.PVERun.RunDecision then
+            sent = guarded("automation", function() modules.PVERun.RunDecision.send({ choice = "Replay" }) end)
+        end
+        replayRequest.attempts += 1
+        replayRequest.nextAt = now + 2
+        if sent then automation.replayStatus = "Đã gửi Replay · chờ game mở vòng mới" end
+    end
+    function automation.step(now)
+        attach()
+        local state = readStore()
+        local snapshot = state and state.snapshot or cache.snapshot
+        if type(snapshot) ~= "table" then snapshot = cache.snapshot end
+        if snapshot and snapshot.runId ~= currentRun then
+            currentRun = snapshot.runId
+            offerKey, pickRequest, replayRequest = nil, nil, nil
+            if cache.summary and cache.summary.runId ~= currentRun then cache.summary = nil end
+            automation.replayStatus = nil
+            resetTeleport()
+            currentTarget = nil
+        end
+        local offer = state and state.augmentOffer or cache.offer
+        if state and state.augmentOffer == false then offer = nil end
+        local summary = state and state.summary or cache.summary
+        if type(summary) ~= "table" then summary = cache.summary end
+        local decision = state and state.decision or cache.decision
+        if type(decision) ~= "table" then decision = cache.decision end
+        automation.paused = false
+        if type(offer) == "table" and finite(offer.endsAt) and Workspace:GetServerTimeNow() < offer.endsAt then
+            automation.paused = "Đang chọn card"
+            selectCard(now, offer, state, currentRun)
+            if pickRequest and pickRequest.sent then automation.paused = false end
+        end
+        if snapshot and ({ Completed = true, Failed = true, Returning = true, Closed = true })[snapshot.lifecycle] then
+            automation.paused = "Vòng chơi đã kết thúc"
+        end
+        replay(now, summary, decision, state, snapshot)
+        local wave = snapshot and string.format("Wave %s / %s", tostring(snapshot.waveIndex or "?"), tostring(snapshot.waveTotal or "?"))
+            or "Đang chờ dữ liệu vòng chơi"
+        automation.status = wave .. (automation.replayStatus and "\n" .. automation.replayStatus or "")
+    end
+    function automation.cleanup() disconnectPackets(); packetModule = nil end
+end
+
+-- Read-only values extracted from the supplied place, not executable module imports.
+local uiCardData={["absolutezero"]={["Id"]="AbsoluteZero",["Name"]="Absolute Zero",["Tier"]="Prismatic",["Stats"]={}},["acceleratingsorcery"]={["Id"]="AcceleratingSorcery",["Name"]="Accelerating Sorcery",["Tier"]="Prismatic",["Stats"]={}},["adaptivecleave"]={["Id"]="AdaptiveCleave",["Name"]="Adaptive Cleave",["Tier"]="Prismatic",["Stats"]={}},["adrenaline"]={["Id"]="Adrenaline",["Name"]="Adrenaline",["Tier"]="Gold",["Stats"]={["Damage"]=0.2}},["afterglow"]={["Id"]="Afterglow",["Name"]="Afterglow",["Tier"]="Silver",["Stats"]={}},["afterimage"]={["Id"]="Afterimage",["Name"]="Afterimage",["Tier"]="Prismatic",["Stats"]={["Damage"]=6.0}},["audienceparticipation"]={["Id"]="AudienceParticipation",["Name"]="Audience Participation",["Tier"]="Gold",["Stats"]={}},["avalanche"]={["Id"]="Avalanche",["Name"]="Avalanche",["Tier"]="Prismatic",["Stats"]={}},["awakeningrush"]={["Id"]="AwakeningRush",["Name"]="Awakening Rush",["Tier"]="Silver",["Stats"]={}},["birdstrike"]={["Id"]="BirdStrike",["Name"]="Bird Strike",["Tier"]="Gold",["Stats"]={}},["blacksparkrhythm"]={["Id"]="BlackSparkRhythm",["Name"]="Black Spark Rhythm",["Tier"]="Prismatic",["Stats"]={["Damage"]=-0.15}},["bloodmanipulation"]={["Id"]="BloodManipulation",["Name"]="Blood Manipulation",["Tier"]="Prismatic",["Stats"]={}},["blueknightswill"]={["Id"]="BlueKnightsWill",["Name"]="Blue Knight's Will",["Tier"]="Prismatic",["Stats"]={["Damage"]=3.0}},["boogiewoogie"]={["Id"]="BoogieWoogie",["Name"]="Boogie Woogie",["Tier"]="Prismatic",["Stats"]={}},["breathingroom"]={["Id"]="BreathingRoom",["Name"]="Breathing Room",["Tier"]="Silver",["Stats"]={}},["brood"]={["Id"]="Brood",["Name"]="Brood",["Tier"]="Prismatic",["Stats"]={["Damage"]=3.0}},["chaindraw"]={["Id"]="ChainDraw",["Name"]="Chain Draw",["Tier"]="Prismatic",["Stats"]={}},["chainexorcism"]={["Id"]="ChainExorcism",["Name"]="Chain Exorcism",["Tier"]="Prismatic",["Stats"]={}},["chipaway"]={["Id"]="ChipAway",["Name"]="Chip Away",["Tier"]="Silver",["Stats"]={}},["cleanexorcism"]={["Id"]="CleanExorcism",["Name"]="Clean Exorcism",["Tier"]="Silver",["Stats"]={}},["closequarters"]={["Id"]="CloseQuarters",["Name"]="Close Quarters",["Tier"]="Silver",["Stats"]={}},["collisioncourse"]={["Id"]="CollisionCourse",["Name"]="Collision Course",["Tier"]="Gold",["Stats"]={["Damage"]=6.0}},["comettail"]={["Id"]="CometTail",["Name"]="Comet Tail",["Tier"]="Prismatic",["Stats"]={["Damage"]=6.0}},["contractkiller"]={["Id"]="ContractKiller",["Name"]="Contract Killer",["Tier"]="Prismatic",["Stats"]={}},["copy"]={["Id"]="Copy",["Name"]="Copy",["Tier"]="Gold",["Stats"]={["Damage"]=10.0}},["cornered"]={["Id"]="Cornered",["Name"]="Cornered",["Tier"]="Gold",["Stats"]={["Damage"]=10.0}},["culling"]={["Id"]="Culling",["Name"]="Culling",["Tier"]="Gold",["Stats"]={}},["cursemanipulation"]={["Id"]="CurseManipulation",["Name"]="Curse Manipulation",["Tier"]="Gold",["Stats"]={}},["curseswarm"]={["Id"]="CurseSwarm",["Name"]="Curse Swarm",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.75}},["cursedclothesline"]={["Id"]="CursedClothesline",["Name"]="Cursed Clothesline",["Tier"]="Gold",["Stats"]={["Damage"]=1.0}},["cursedcorpse"]={["Id"]="CursedCorpse",["Name"]="Cursed Corpse",["Tier"]="Prismatic",["Stats"]={}},["cursedecho"]={["Id"]="CursedEcho",["Name"]="Cursed Echo",["Tier"]="Prismatic",["Stats"]={}},["cursedfinisher"]={["Id"]="CursedFinisher",["Name"]="Cursed Finisher",["Tier"]="Gold",["Stats"]={["Damage"]=6.0}},["cursedfireworks"]={["Id"]="CursedFireworks",["Name"]="Cursed Fireworks",["Tier"]="Silver",["Stats"]={["Damage"]=2.0}},["cursedfootprints"]={["Id"]="CursedFootprints",["Name"]="Cursed Footprints",["Tier"]="Gold",["Stats"]={["Damage"]=8.0}},["cursedkindling"]={["Id"]="CursedKindling",["Name"]="Cursed Kindling",["Tier"]="Prismatic",["Stats"]={}},["cursedspeechblastaway"]={["Id"]="CursedSpeechBlastAway",["Name"]="Cursed Speech: Blast Away",["Tier"]="Prismatic",["Stats"]={}},["cursedsplash"]={["Id"]="CursedSplash",["Name"]="Cursed Splash",["Tier"]="Silver",["Stats"]={}},["cursedtoolcache"]={["Id"]="CursedToolCache",["Name"]="Cursed Tool Cache",["Tier"]="Silver",["Stats"]={}},["cursedwake"]={["Id"]="CursedWake",["Name"]="Cursed Wake",["Tier"]="Prismatic",["Stats"]={["Damage"]=6.0}},["cursedwombdeathpainting"]={["Id"]="CursedWomb",["Name"]="Cursed Womb: Death Painting",["Tier"]="Prismatic",["Stats"]={}},["daggerfan"]={["Id"]="DaggerFan",["Name"]="Dagger Fan",["Tier"]="Gold",["Stats"]={}},["deathpenalty"]={["Id"]="DeathPenalty",["Name"]="Death Penalty",["Tier"]="Prismatic",["Stats"]={}},["decoypuppet"]={["Id"]="DecoyPuppet",["Name"]="Decoy Puppet",["Tier"]="Prismatic",["Stats"]={}},["divergentfist"]={["Id"]="DivergentFist",["Name"]="Divergent Fist",["Tier"]="Gold",["Stats"]={}},["divinegeneral"]={["Id"]="DivineGeneral",["Name"]="Divine General",["Tier"]="Prismatic",["Stats"]={}},["domainamplifier"]={["Id"]="DomainAmplifier",["Name"]="Domain Amplifier",["Tier"]="Prismatic",["Stats"]={}},["dontmove"]={["Id"]="DontMove",["Name"]="Don't Move",["Tier"]="Gold",["Stats"]={}},["drills"]={["Id"]="Drills",["Name"]="Drills",["Tier"]="Silver",["Stats"]={["AbilityHaste"]=15.0}},["emberfeast"]={["Id"]="EmberFeast",["Name"]="Ember Feast",["Tier"]="Silver",["Stats"]={}},["encore"]={["Id"]="Encore",["Name"]="Encore",["Tier"]="Gold",["Stats"]={}},["escort"]={["Id"]="Escort",["Name"]="Escort",["Tier"]="Silver",["Stats"]={}},["exorcistsrhythm"]={["Id"]="ExorcistsRhythm",["Name"]="Exorcist's Rhythm",["Tier"]="Gold",["Stats"]={}},["extendedsentence"]={["Id"]="ExtendedSentence",["Name"]="Extended Sentence",["Tier"]="Prismatic",["Stats"]={}},["fasterstrikes"]={["Id"]="FasterStrikes",["Name"]="Faster Strikes",["Tier"]="Silver",["Stats"]={["M1Speed"]=0.08}},["finishingblow"]={["Id"]="FinishingBlow",["Name"]="Finishing Blow",["Tier"]="Silver",["Stats"]={}},["flashstep"]={["Id"]="FlashStep",["Name"]="Flash Step",["Tier"]="Silver",["Stats"]={}},["formation"]={["Id"]="Formation",["Name"]="Formation",["Tier"]="Silver",["Stats"]={["Damage"]=0.06}},["fortifiedbody"]={["Id"]="FortifiedBody",["Name"]="Fortified Body",["Tier"]="Silver",["Stats"]={}},["grade4pride"]={["Id"]="Grade4Pride",["Name"]="Grade 4 Pride",["Tier"]="Silver",["Stats"]={}},["gradepromotion"]={["Id"]="GradePromotion",["Name"]="Grade Promotion",["Tier"]="Silver",["Stats"]={["Damage"]=0.25}},["grandentrance"]={["Id"]="GrandEntrance",["Name"]="Grand Entrance",["Tier"]="Gold",["Stats"]={["Damage"]=12.0}},["gravitywell"]={["Id"]="GravityWell",["Name"]="Gravity Well",["Tier"]="Prismatic",["Stats"]={}},["hairpin"]={["Id"]="Hairpin",["Name"]="Hairpin",["Tier"]="Gold",["Stats"]={["Damage"]=6.0}},["hardwork"]={["Id"]="HardWork",["Name"]="Hard Work",["Tier"]="Prismatic",["Stats"]={}},["heavyweight"]={["Id"]="Heavyweight",["Name"]="Heavyweight",["Tier"]="Silver",["Stats"]={}},["hive"]={["Id"]="Hive",["Name"]="Hive",["Tier"]="Prismatic",["Stats"]={["Damage"]=2.0}},["hollowtechnique"]={["Id"]="HollowTechnique",["Name"]="Hollow Technique",["Tier"]="Prismatic",["Stats"]={["Damage"]=14.0}},["hungryworm"]={["Id"]="HungryWorm",["Name"]="Hungry Worm",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.2}},["hypeman"]={["Id"]="HypeMan",["Name"]="Hype Man",["Tier"]="Gold",["Stats"]={["Damage"]=0.15}},["idledeathgamble"]={["Id"]="IdleDeathGamble",["Name"]="Idle Death Gamble",["Tier"]="Prismatic",["Stats"]={}},["idletransfiguration"]={["Id"]="IdleTransfiguration",["Name"]="Idle Transfiguration",["Tier"]="Gold",["Stats"]={}},["inthezone"]={["Id"]="InTheZone",["Name"]="In The Zone",["Tier"]="Prismatic",["Stats"]={}},["infinitedistance"]={["Id"]="InfiniteDistance",["Name"]="Infinite Distance",["Tier"]="Prismatic",["Stats"]={}},["juggernaut"]={["Id"]="Juggernaut",["Name"]="Juggernaut",["Tier"]="Gold",["Stats"]={["Damage"]=3.0}},["kenjakusexperiment"]={["Id"]="KenjakusExperiment",["Name"]="Kenjaku's Experiment",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.2,["AbilityHaste"]=25.0}},["kineticharvest"]={["Id"]="KineticHarvest",["Name"]="Kinetic Harvest",["Tier"]="Gold",["Stats"]={}},["laststandveil"]={["Id"]="LastStandVeil",["Name"]="Last Stand Veil",["Tier"]="Prismatic",["Stats"]={}},["lifeline"]={["Id"]="Lifeline",["Name"]="Lifeline",["Tier"]="Gold",["Stats"]={}},["liftoff"]={["Id"]="Liftoff",["Name"]="Liftoff",["Tier"]="Gold",["Stats"]={["Damage"]=5.0}},["limitbreak"]={["Id"]="LimitBreak",["Name"]="Limit Break",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.2,["AbilityHaste"]=17.0}},["lingeringcuts"]={["Id"]="LingeringCuts",["Name"]="Lingering Cuts",["Tier"]="Gold",["Stats"]={}},["littlebrother"]={["Id"]="LittleBrother",["Name"]="Little Brother",["Tier"]="Gold",["Stats"]={}},["livingvolcano"]={["Id"]="LivingVolcano",["Name"]="Living Volcano",["Tier"]="Gold",["Stats"]={}},["longshot"]={["Id"]="LongShot",["Name"]="Long Shot",["Tier"]="Silver",["Stats"]={}},["luckydrops"]={["Id"]="LuckyDrops",["Name"]="Lucky Drops",["Tier"]="Gold",["Stats"]={}},["mahoragaswheel"]={["Id"]="MahoragasWheel",["Name"]="Mahoraga's Wheel",["Tier"]="Prismatic",["Stats"]={}},["maximumoutputred"]={["Id"]="MaximumOutputRed",["Name"]="Maximum Output: Red",["Tier"]="Gold",["Stats"]={}},["mimicry"]={["Id"]="Mimicry",["Name"]="Mimicry",["Tier"]="Gold",["Stats"]={}},["momentum"]={["Id"]="Momentum",["Name"]="Momentum",["Tier"]="Gold",["Stats"]={}},["mybestfriend"]={["Id"]="MyBestFriend",["Name"]="My Best Friend",["Tier"]="Gold",["Stats"]={}},["mythicalbeastamber"]={["Id"]="MythicalBeastAmber",["Name"]="Mythical Beast Amber",["Tier"]="Prismatic",["Stats"]={}},["negativeenergy"]={["Id"]="NegativeEnergy",["Name"]="Negative Energy",["Tier"]="Prismatic",["Stats"]={}},["nodefense"]={["Id"]="NoDefence",["Name"]="No Defense",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.2,["AbilityHaste"]=33.0}},["numbingstrike"]={["Id"]="NumbingStrike",["Name"]="Numbing Strike",["Tier"]="Silver",["Stats"]={}},["objectionsustained"]={["Id"]="ObjectionSustained",["Name"]="Objection Sustained",["Tier"]="Gold",["Stats"]={}},["kelp"]={["Id"]="OnigiriKelp",["Name"]="Kelp",["Tier"]="Silver",["Stats"]={}},["salmon"]={["Id"]="OnigiriSalmon",["Name"]="Salmon",["Tier"]="Silver",["Stats"]={}},["tunamayo"]={["Id"]="OnigiriTunaMayo",["Name"]="Tuna Mayo",["Tier"]="Silver",["Stats"]={}},["openingstrike"]={["Id"]="OpeningStrike",["Name"]="Opening Strike",["Tier"]="Silver",["Stats"]={}},["outflowburst"]={["Id"]="OutflowBurst",["Name"]="Outflow Burst",["Tier"]="Silver",["Stats"]={["Damage"]=6.0}},["overdrive"]={["Id"]="Overdrive",["Name"]="Overdrive",["Tier"]="Prismatic",["Stats"]={}},["overflow"]={["Id"]="Overflow",["Name"]="Overflow",["Tier"]="Gold",["Stats"]={}},["overtime"]={["Id"]="Overtime",["Name"]="Overtime",["Tier"]="Gold",["Stats"]={}},["packinstinct"]={["Id"]="PackInstinct",["Name"]="Pack Instinct",["Tier"]="Gold",["Stats"]={}},["pinball"]={["Id"]="Pinball",["Name"]="Pinball",["Tier"]="Gold",["Stats"]={["Damage"]=5.0}},["possession"]={["Id"]="Possession",["Name"]="Possession",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.3}},["prisonrealm"]={["Id"]="PrisonRealm",["Name"]="Prison Realm",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.25}},["quickhands"]={["Id"]="QuickHands",["Name"]="Quick Hands",["Tier"]="Silver",["Stats"]={["AbilityHaste"]=8.0}},["ratiotechnique"]={["Id"]="RatioTechnique",["Name"]="Ratio Technique",["Tier"]="Prismatic",["Stats"]={}},["recklessoutput"]={["Id"]="RecklessOutput",["Name"]="Reckless Output",["Tier"]="Silver",["Stats"]={["Damage"]=0.18}},["redretaliation"]={["Id"]="RedRetaliation",["Name"]="Red Retaliation",["Tier"]="Gold",["Stats"]={}},["redricochet"]={["Id"]="RedRicochet",["Name"]="Red Ricochet",["Tier"]="Prismatic",["Stats"]={["Damage"]=6.0}},["relentless"]={["Id"]="Relentless",["Name"]="Relentless",["Tier"]="Gold",["Stats"]={}},["resolve"]={["Id"]="Resolve",["Name"]="Resolve",["Tier"]="Silver",["Stats"]={}},["resonance"]={["Id"]="Resonance",["Name"]="Resonance",["Tier"]="Gold",["Stats"]={["Damage"]=8.0}},["revealingoneshand"]={["Id"]="RevealingOnesHand",["Name"]="Revealing One's Hand",["Tier"]="Prismatic",["Stats"]={}},["reverseoutput"]={["Id"]="ReverseOutput",["Name"]="Reverse Output",["Tier"]="Prismatic",["Stats"]={}},["reversereflex"]={["Id"]="ReverseReflex",["Name"]="Reverse Reflex",["Tier"]="Gold",["Stats"]={}},["reverserhythm"]={["Id"]="ReverseRhythm",["Name"]="Reverse Rhythm",["Tier"]="Gold",["Stats"]={}},["ruleaddition"]={["Id"]="RuleAddition",["Name"]="Rule Addition",["Tier"]="Silver",["Stats"]={}},["runninggag"]={["Id"]="RunningGag",["Name"]="Running Gag",["Tier"]="Prismatic",["Stats"]={}},["rupture"]={["Id"]="Rupture",["Name"]="Rupture",["Tier"]="Gold",["Stats"]={}},["sacrificerite"]={["Id"]="SacrificeRite",["Name"]="Sacrifice Rite",["Tier"]="Prismatic",["Stats"]={}},["scatter"]={["Id"]="Scatter",["Name"]="Scatter",["Tier"]="Silver",["Stats"]={}},["scavenger"]={["Id"]="Scavenger",["Name"]="Scavenger",["Tier"]="Silver",["Stats"]={}},["sealedobject"]={["Id"]="SealedObject",["Name"]="Sealed Object",["Tier"]="Silver",["Stats"]={}},["secondchance"]={["Id"]="SecondChance",["Name"]="Second Chance",["Tier"]="Prismatic",["Stats"]={}},["secondwind"]={["Id"]="SecondWind",["Name"]="Second Wind",["Tier"]="Silver",["Stats"]={["Recover"]=1.0}},["sharpenedtechnique"]={["Id"]="SharpenedTechnique",["Name"]="Sharpened Technique",["Tier"]="Silver",["Stats"]={["Damage"]=0.08}},["shatterpoint"]={["Id"]="Shatterpoint",["Name"]="Shatterpoint",["Tier"]="Prismatic",["Stats"]={}},["shorttemper"]={["Id"]="ShortTemper",["Name"]="Short Temper",["Tier"]="Prismatic",["Stats"]={}},["shrinequake"]={["Id"]="ShrineQuake",["Name"]="Shrine Quake",["Tier"]="Prismatic",["Stats"]={["Damage"]=6.0}},["simpledomain"]={["Id"]="SimpleDomain",["Name"]="Simple Domain",["Tier"]="Silver",["Stats"]={}},["soulcleave"]={["Id"]="SoulCleave",["Name"]="Soul Cleave",["Tier"]="Prismatic",["Stats"]={["Damage"]=6.0}},["spreadingweb"]={["Id"]="SpreadingWeb",["Name"]="Spreading Web",["Tier"]="Prismatic",["Stats"]={}},["strawdoll"]={["Id"]="StrawDoll",["Name"]="Straw Doll",["Tier"]="Gold",["Stats"]={}},["strike"]={["Id"]="Strike",["Name"]="Strike!",["Tier"]="Gold",["Stats"]={["Damage"]=6.0}},["supernova"]={["Id"]="Supernova",["Name"]="Supernova",["Tier"]="Prismatic",["Stats"]={["Damage"]=4.0}},["swallowedfinger"]={["Id"]="SwallowedFinger",["Name"]="Swallowed Finger",["Tier"]="Prismatic",["Stats"]={}},["swiftstep"]={["Id"]="SwiftStep",["Name"]="Swift Step",["Tier"]="Silver",["Stats"]={}},["tailwind"]={["Id"]="Tailwind",["Name"]="Tailwind",["Tier"]="Silver",["Stats"]={}},["techniquerelay"]={["Id"]="TechniqueRelay",["Name"]="Technique Relay",["Tier"]="Gold",["Stats"]={}},["thehonoredone"]={["Id"]="TheHonoredOne",["Name"]="The Honored One",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.5}},["thundertoll"]={["Id"]="ThunderToll",["Name"]="Thunder Toll",["Tier"]="Prismatic",["Stats"]={}},["tooslow"]={["Id"]="TooSlow",["Name"]="Too Slow",["Tier"]="Silver",["Stats"]={}},["toughcrowd"]={["Id"]="ToughCrowd",["Name"]="Tough Crowd",["Tier"]="Prismatic",["Stats"]={["Damage"]=-0.25}},["twentyfingers"]={["Id"]="TwentyFingers",["Name"]="Twenty Fingers",["Tier"]="Prismatic",["Stats"]={}},["twinslice"]={["Id"]="TwinSlice",["Name"]="Twin Slice",["Tier"]="Gold",["Stats"]={}},["ultimatemechamaru"]={["Id"]="UltimateMechamaru",["Name"]="Ultimate Mechamaru",["Tier"]="Gold",["Stats"]={}},["unbrokencircle"]={["Id"]="UnbrokenCircle",["Name"]="Unbroken Circle",["Tier"]="Prismatic",["Stats"]={}},["underdog"]={["Id"]="Underdog",["Name"]="Underdog",["Tier"]="Gold",["Stats"]={}},["useless"]={["Id"]="Useless",["Name"]="Useless...",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.4,["AbilityHaste"]=33.0}},["vampirictechnique"]={["Id"]="VampiricTechnique",["Name"]="Vampiric Technique",["Tier"]="Gold",["Stats"]={}},["vectorlines"]={["Id"]="VectorLines",["Name"]="Vector Lines",["Tier"]="Prismatic",["Stats"]={}},["vowofexposure"]={["Id"]="VowOfExposure",["Name"]="Vow of Exposure",["Tier"]="Gold",["Stats"]={["Damage"]=0.35}},["vowofhaste"]={["Id"]="VowOfHaste",["Name"]="Vow of Haste",["Tier"]="Gold",["Stats"]={["AbilityHaste"]=33.0}},["vowofsacrifice"]={["Id"]="VowOfSacrifice",["Name"]="Vow of Sacrifice",["Tier"]="Prismatic",["Stats"]={["Damage"]=0.3}},["vowofsolitude"]={["Id"]="VowOfSolitude",["Name"]="Vow of Solitude",["Tier"]="Prismatic",["Stats"]={}},["wildfire"]={["Id"]="Wildfire",["Name"]="Wildfire",["Tier"]="Prismatic",["Stats"]={}}}
+-- Skill aliases from every available character folder; no executable imports.
+local uiSkillData={["testability"]={["Range"]=39.0,["Cooldown"]=0.0,["Agent"]="BaseCombat",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["voidvfxtest"]={["Range"]=39.0,["Cooldown"]=0.0,["Agent"]="BaseCombat",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["aircombo"]={["Damage"]=5.0,["Range"]=90.0,["Cooldown"]=20.0,["Agent"]="BaseCombat",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["aircounter"]={["Damage"]=5.0,["Range"]=90.0,["Cooldown"]=20.0,["Agent"]="BaseCombat",["IsCounter"]=true,["IsHeal"]=false,["IsDomain"]=false},["cyberpsychosis"]={["Radius"]=30.0,["Range"]=70.0,["Cooldown"]=25.0,["CastLength"]=2.2167,["Agent"]="Capri",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cyberwaremalfunction"]={["Damage"]=20.0,["Cooldown"]=12.0,["CastLength"]=1.1667,["Agent"]="Capri",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flatline"]={["Damage"]=40.0,["Range"]=90.0,["Cooldown"]=28.0,["CastLength"]=0.6167,["Agent"]="Capri",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gridlock"]={["Cooldown"]=60.0,["Agent"]="Capri",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["beyondlight"]={["Cooldown"]=25.0,["CastLength"]=3.0333,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["daburacombo"]={["Cooldown"]=22.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lightspeedcombo"]={["Cooldown"]=22.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["otherworldbetweendarknessandlight"]={["Cooldown"]=65.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["daburadomain"]={["Cooldown"]=65.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["daburatechniquereversal"]={["Damage"]=12.0,["Radius"]=20.0,["Cooldown"]=24.0,["CastLength"]=4.0667,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["techniquereversal"]={["Damage"]=12.0,["Radius"]=20.0,["Cooldown"]=24.0,["CastLength"]=4.0667,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["killingintent"]={["MaxChargeTime"]=1.5,["MinChargeTime"]=0.4,["Cooldown"]=14.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lightspeedkick"]={["Cooldown"]=25.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lightspeed"]={["Cooldown"]=20.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["limitbreaker"]={["Cooldown"]=20.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superblackhole"]={["Range"]=12.0,["HoldTime"]=0.03,["Cooldown"]=32.0,["CastLength"]=7.5,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esobloodrain"]={["Damage"]=8.0,["Radius"]=5.0,["Range"]=80.0,["Cooldown"]=0.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bloodrain"]={["Damage"]=8.0,["Radius"]=5.0,["Range"]=80.0,["Cooldown"]=0.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esodecay"]={["Range"]=45.0,["HoldTime"]=1.38,["Cooldown"]=16.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["decay"]={["Range"]=45.0,["HoldTime"]=1.38,["Cooldown"]=16.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esohuntingblood"]={["Damage"]=5.0,["Range"]=55.0,["Cooldown"]=11.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["huntingblood"]={["Damage"]=5.0,["Range"]=55.0,["Cooldown"]=11.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esoneedlevolley"]={["Damage"]=1.0,["Cooldown"]=7.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["needlevolley"]={["Damage"]=1.0,["Cooldown"]=7.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esorotshot"]={["Damage"]=10.0,["ChargeTime"]=0.483,["Cooldown"]=7.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["rotshot"]={["Damage"]=10.0,["ChargeTime"]=0.483,["Cooldown"]=7.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["tendrilbarrage"]={["Damage"]=16.0,["Radius"]=12.0,["Range"]=85.0,["HoldTime"]=0.5,["Cooldown"]=20.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esotendrilbarrage"]={["Damage"]=16.0,["Radius"]=12.0,["Range"]=85.0,["HoldTime"]=0.5,["Cooldown"]=20.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esowaspsting"]={["FinisherDamage"]=7.0,["Range"]=18.0,["Cooldown"]=0.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["waspsting"]={["FinisherDamage"]=7.0,["Range"]=18.0,["Cooldown"]=0.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esowingglide"]={["Cooldown"]=6.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["wingglide"]={["Cooldown"]=6.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esowingsweep"]={["Damage"]=14.0,["Radius"]=16.0,["Cooldown"]=8.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["wingsweep"]={["Damage"]=14.0,["Radius"]=16.0,["Cooldown"]=8.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["fingerbeam"]={["Damage"]=17.0,["Cooldown"]=14.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerbeam"]={["Damage"]=17.0,["Cooldown"]=14.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["speedblitz"]={["Damage"]=14.0,["Cooldown"]=12.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerblitz"]={["Damage"]=14.0,["Cooldown"]=12.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["blitzrush"]={["Cooldown"]=25.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerblitzrush"]={["Cooldown"]=25.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cursedenergylunge"]={["Damage"]=14.0,["Cooldown"]=14.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingercelunge"]={["Damage"]=14.0,["Cooldown"]=14.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerspiritball"]={["Damage"]=16.0,["Cooldown"]=20.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["spiritball"]={["Damage"]=16.0,["Cooldown"]=20.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["stompygrab"]={["Damage"]=8.0,["Cooldown"]=24.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerstompygrab"]={["Damage"]=8.0,["Cooldown"]=24.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["hollowpurple"]={["Cooldown"]=45.0,["CastLength"]=3.3,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["hollowtechniquepurple"]={["Cooldown"]=45.0,["CastLength"]=3.8833,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["unlimitedhollowtechnique"]={["Cooldown"]=45.0,["CastLength"]=3.3,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["limitlessrush"]={["Damage"]=4.0,["Radius"]=22.0,["Range"]=10.0,["HoldTime"]=0.04,["Endlag"]=0.55,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=4.0},["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["infinitybeatdown"]={["Damage"]=4.0,["Radius"]=22.0,["Range"]=10.0,["HoldTime"]=0.04,["Endlag"]=0.55,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=4.0},["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lapsepull"]={["Damage"]=6.0,["Radius"]=22.0,["Range"]=70.0,["HoldTime"]=0.2,["Endlag"]=0.65,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=6.0},["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lapseblue"]={["Damage"]=6.0,["Radius"]=22.0,["Range"]=70.0,["HoldTime"]=0.2,["Endlag"]=0.65,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=6.0},["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["redcrash"]={["Cooldown"]=19.0,["CastLength"]=1.75,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["redcounterprog"]={["Cooldown"]=19.0,["CastLength"]=1.75,["Agent"]="Gojo",["IsCounter"]=true,["IsHeal"]=false,["IsDomain"]=false},["redreversal"]={["RedRectangleDamage"]=12.0,["ChargeTime"]=0.75,["Endlag"]=0.5,["NormalEndlag"]=0.6,["Cooldown"]=19.0,["CastLength"]=1.1667,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["reversalred"]={["RedRectangleDamage"]=12.0,["ChargeTime"]=0.75,["Endlag"]=0.5,["NormalEndlag"]=0.6,["Cooldown"]=19.0,["CastLength"]=1.1667,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["200hollowpurple"]={["Radius"]=22.0,["Cooldown"]=60.0,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["hollowpurple200"]={["Radius"]=22.0,["Cooldown"]=60.0,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["hollowpurplenew"]={["Cooldown"]=45.0,["CastLength"]=3.8833,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["imaginarypurple"]={["Cooldown"]=25.0,["CastLength"]=2.3167,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["limitless"]={["Damage"]=12.0,["DamagePerHit"]=4.0,["Radius"]=32.0,["Range"]=40.0,["Endlag"]=0.45,["Cooldown"]=50.0,["PvE"]={["Radius"]=32.0,["Damage"]=12.0},["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maximumblue"]={["MaxChargeTime"]=1.0,["MinChargeTime"]=0.15,["Cooldown"]=0.5,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maximumred"]={["MaxChargeTime"]=1.0,["MinChargeTime"]=0.15,["Cooldown"]=0.5,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["unlimitedvoidnew"]={["Damage"]=10.0,["Cooldown"]=70.0,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["unlimitedvoid"]={["Damage"]=10.0,["Cooldown"]=70.0,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["deadlysentencing"]={["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["defensivestance"]={["Damage"]=10.0,["Radius"]=22.0,["Cooldown"]=24.0,["PvE"]={["Radius"]=22.0,["Damage"]=10.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["objection"]={["Damage"]=10.0,["Radius"]=22.0,["Cooldown"]=24.0,["PvE"]={["Radius"]=22.0,["Damage"]=10.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gavelboom"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["incarceration"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["extend"]={["Damage"]=6.0,["Radius"]=18.0,["Cooldown"]=15.0,["PvE"]={["Radius"]=18.0,["Damage"]=6.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gavelextend"]={["Damage"]=6.0,["Radius"]=18.0,["Cooldown"]=15.0,["PvE"]={["Radius"]=18.0,["Damage"]=6.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gavelspin"]={["HoldTime"]=0.05,["Cooldown"]=0.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gavelthrows"]={["Range"]=16.0,["Cooldown"]=0.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gaveluppercut"]={["Damage"]=5.0,["Cooldown"]=23.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["repent"]={["Damage"]=5.0,["Cooldown"]=23.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["takethis"]={["Damage"]=5.0,["Cooldown"]=23.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["orderinthecourt"]={["Radius"]=18.0,["Range"]=16.0,["Cooldown"]=28.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["order"]={["Radius"]=18.0,["Range"]=16.0,["Cooldown"]=28.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["summaryjudgment"]={["Damage"]=12.0,["Radius"]=18.0,["Range"]=14.0,["Cooldown"]=30.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["ruling"]={["Damage"]=12.0,["Radius"]=18.0,["Range"]=14.0,["Cooldown"]=30.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["guilty"]={["Range"]=22.0,["Cooldown"]=22.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swiftsentence"]={["Range"]=22.0,["Cooldown"]=22.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["emberinsects"]={["Damage"]=8.0,["Endlag"]=0.8,["Cooldown"]=21.0,["CastLength"]=0.9167,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["eruptingrush"]={["Damage"]=6.0,["Radius"]=16.0,["Cooldown"]=25.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["volcanoactivation"]={["Damage"]=10.0,["MaxChargeTime"]=1.0,["MinChargeTime"]=0.3,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["incinerationbeam"]={["Damage"]=10.0,["MaxChargeTime"]=1.0,["MinChargeTime"]=0.3,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["heatwave"]={["Damage"]=10.0,["MaxChargeTime"]=1.0,["MinChargeTime"]=0.3,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["scorchingstep"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["rupture"]={["Damage"]=10.0,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["volcaniceruption"]={["Damage"]=10.0,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flamingflower"]={["Cooldown"]=0.0,["CastLength"]=1.7833,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jogobeams"]={["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flamingbarrage"]={["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["volcanoblitz"]={["Damage"]=8.0,["Radius"]=26.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=26.0,["Damage"]=8.0},["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jogocombo"]={["Cooldown"]=30.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jogodomain"]={["Range"]=100.0,["Cooldown"]=10.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["coffinoftheironmountain"]={["Range"]=100.0,["Cooldown"]=10.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["infernalgrasp"]={["Damage"]=8.0,["Radius"]=26.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=26.0,["Damage"]=8.0},["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jogohands"]={["Damage"]=8.0,["Radius"]=26.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=26.0,["Damage"]=8.0},["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maxmeteor"]={["Cooldown"]=28.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maximummeteor"]={["Cooldown"]=46.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["meteorrain"]={["Cooldown"]=46.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kechizubloodbeam"]={["Damage"]=3.0,["Range"]=55.0,["Cooldown"]=12.0,["CastLength"]=3.0667,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bloodbeam"]={["Damage"]=3.0,["Range"]=55.0,["Cooldown"]=12.0,["CastLength"]=3.0667,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bloodrush"]={["Damage"]=5.0,["Cooldown"]=15.0,["CastLength"]=5.1833,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kechizubloodrush"]={["Damage"]=5.0,["Cooldown"]=15.0,["CastLength"]=5.1833,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kechizubloodspit"]={["Damage"]=8.0,["Radius"]=18.0,["Range"]=20.0,["Cooldown"]=7.0,["CastLength"]=1.0,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bloodspit"]={["Damage"]=8.0,["Radius"]=18.0,["Range"]=20.0,["Cooldown"]=7.0,["CastLength"]=1.0,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["divinecombo"]={["Cooldown"]=40.0,["Agent"]="Mahoraga",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["impale"]={["Cooldown"]=0.0,["Agent"]="Mahoraga",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["worldcuttingslash"]={["Endlag"]=1.0,["Cooldown"]=0.0,["CastLength"]=0.7,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["skullbreaker"]={["Endlag"]=1.0,["Cooldown"]=0.0,["Agent"]="Mahoraga",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["worldbisectingslash"]={["Cooldown"]=50.0,["Agent"]="Mahoraga",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maleniagrab"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["piercethyenemy"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maleniakick"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kickofrot"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["slashforthmyblade"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maleniaupslashdownslash"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["waterfowldance"]={["Damage"]=4.0,["Range"]=20.0,["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["barrage"]={["Damage"]=8.0,["Cooldown"]=12.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["megabarrage"]={["Damage"]=8.0,["Cooldown"]=12.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["leap"]={["Damage"]=25.0,["Endlag"]=0.5,["Cooldown"]=7.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["megaleap"]={["Damage"]=25.0,["Endlag"]=0.5,["Cooldown"]=7.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["spin"]={["Cooldown"]=10.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["megaspin"]={["Cooldown"]=10.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["piercingox"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bullattack"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["rounddeer"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=true,["IsDomain"]=false},["piercingwater"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["elephant"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mahoragatransform"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["takeover"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mahoragatransformtest"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maxnue"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["thundercalamity"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["agito"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["totality"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["divinedogs"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["doggydash"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["rabbitescape"]={["HoldTime"]=0.2,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["shadowdig"]={["HoldTime"]=0.2,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["shikigamislam"]={["Damage"]=4.0,["Radius"]=18.0,["Range"]=70.0,["Cooldown"]=26.0,["PvE"]={["Radius"]=18.0,["Damage"]=4.0},["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["snakeattack"]={["Damage"]=4.0,["Radius"]=18.0,["Range"]=70.0,["Cooldown"]=26.0,["PvE"]={["Radius"]=18.0,["Damage"]=4.0},["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gamma"]={["Damage"]=4.0,["Radius"]=18.0,["Range"]=70.0,["Cooldown"]=26.0,["PvE"]={["Radius"]=18.0,["Damage"]=4.0},["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["batto"]={["Radius"]=18.0,["MaxChargeTime"]=1.2,["MinChargeTime"]=0.15,["Cooldown"]=22.0,["PvE"]={["Radius"]=18.0},["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["finalvow"]={["Range"]=50.0,["Cooldown"]=100.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lionssong"]={["Damage"]=12.0,["Cooldown"]=18.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["quickdraw"]={["Damage"]=12.0,["Cooldown"]=18.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["quickdrawprog"]={["Cooldown"]=18.0,["CastLength"]=1.4333,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flashdraw"]={["Cooldown"]=18.0,["CastLength"]=1.4333,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["risingstar"]={["Damage"]=5.0,["Cooldown"]=18.0,["CastLength"]=1.9,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["supercuts"]={["Range"]=50.0,["Cooldown"]=20.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superquickdraw"]={["Damage"]=15.0,["Cooldown"]=18.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superlionssong"]={["Damage"]=15.0,["Cooldown"]=18.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superslash"]={["Cooldown"]=0.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["simpleslash"]={["Cooldown"]=22.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swiftcuts"]={["Cooldown"]=22.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["upperslash"]={["Cooldown"]=0.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["facebreaker"]={["Damage"]=3.0,["Radius"]=16.0,["Endlag"]=0.5,["Cooldown"]=0.0,["PvE"]={["Radius"]=16.0},["Agent"]="Nobara",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["detonate"]={["Damage"]=2.5,["Radius"]=64.0,["Cooldown"]=12.0,["Agent"]="Nobara",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["nailvolley"]={["Damage"]=2.5,["Radius"]=64.0,["Cooldown"]=12.0,["Agent"]="Nobara",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["risinghammer"]={["Damage"]=5.0,["Radius"]=18.0,["Endlag"]=0.5,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0,["Damage"]=5.0},["Agent"]="Nobara",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["dissect"]={["DamagePerCut"]=1.0,["Range"]=30.0,["Endlag"]=1.0,["Cooldown"]=20.0,["CastLength"]=4.3458,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["dismantle"]={["DamagePerCut"]=1.0,["Range"]=30.0,["Endlag"]=1.0,["Cooldown"]=20.0,["CastLength"]=4.3458,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["dismantlenet"]={["Endlag"]=1.0,["Cooldown"]=0.0,["CastLength"]=0.7,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["divinity"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["divineweapon"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["fuga"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["malevolentshrine"]={["Cooldown"]=75.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["incompleteshrine"]={["Cooldown"]=75.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["newshrine"]={["Cooldown"]=75.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["slicendice"]={["Endlag"]=0.5,["Cooldown"]=18.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["oldslice"]={["Endlag"]=0.5,["Cooldown"]=18.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mercilessslice"]={["Endlag"]=0.5,["Cooldown"]=18.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["realjujutsuprog"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kingspressure"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["slice"]={["Endlag"]=0.5,["Cooldown"]=18.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["webcleaveprog"]={["Damage"]=9.0,["Cooldown"]=22.0,["CastLength"]=1.4833,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["focusedweb"]={["Damage"]=9.0,["Cooldown"]=22.0,["CastLength"]=1.4833,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["carincat"]={["Cooldown"]=22.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["defibrillator"]={["Damage"]=9.0,["ChargeTime"]=1.2167,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["clear"]={["Damage"]=9.0,["ChargeTime"]=1.2167,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mywifi"]={["Damage"]=7.0,["Radius"]=24.0,["Cooldown"]=25.0,["PvE"]={["Radius"]=24.0,["Damage"]=7.0},["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["redisbanned"]={["Range"]=35.0,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["takabaawaken"]={["Range"]=50.0,["Cooldown"]=5.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["takabarush"]={["Damage"]=8.0,["Cooldown"]=0.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["runninggag"]={["Damage"]=8.0,["Cooldown"]=0.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["underarrest"]={["Range"]=35.0,["Cooldown"]=24.0,["PvE"]={},["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["watchout"]={["Radius"]=3.5,["Range"]=40.0,["Cooldown"]=0.0,["CastLength"]=0.6333,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["clogged"]={["Radius"]=3.5,["Range"]=40.0,["Cooldown"]=0.0,["CastLength"]=0.6333,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["pow"]={["Damage"]=0.0,["Cooldown"]=15.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["boxingglove"]={["Damage"]=0.0,["Cooldown"]=15.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["slaphand"]={["Damage"]=0.0,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bam"]={["Damage"]=0.0,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["oops"]={["Damage"]=0.0,["Cooldown"]=12.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["slipperyfloor"]={["Damage"]=0.0,["Cooldown"]=12.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["woosh"]={["Cooldown"]=12.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superjump"]={["Cooldown"]=12.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["underarrestawaken"]={["Range"]=17.5,["Cooldown"]=24.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["arrest"]={["Range"]=17.5,["Cooldown"]=24.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["americanfuga"]={["Cooldown"]=15.0,["CastLength"]=1.6833,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["benevolentshrine"]={["Cooldown"]=70.0,["CastLength"]=0.75,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["aisummon"]={["Range"]=110.0,["Cooldown"]=0.0,["CastLength"]=0.9667,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["polyai"]={["Range"]=110.0,["Cooldown"]=0.0,["CastLength"]=0.9667,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["worldcuttingslam"]={["Cooldown"]=6.5,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["playfulcloud"]={["Damage"]=8.0,["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0,["Damage"]=8.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["dropkick"]={["Damage"]=8.0,["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0,["Damage"]=8.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gun"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["spearrush"]={["Damage"]=3.0,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["isohnccombo"]={["Damage"]=3.0,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["severingfang"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["fists"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["soulsplitkatana"]={["Damage"]=5.0,["Radius"]=24.0,["Cooldown"]=22.0,["PvE"]={["Radius"]=24.0,["Damage"]=5.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["immensestrength"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superhumanstrength"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["brokencloudtp"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["playfulrage"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["brokenplayfulcloud"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["isohpull"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["heavenlypull"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["invertedspear"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["heavenlyspin"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["isohspin"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["judgementslashes"]={["Damage"]=3.0,["Radius"]=24.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=24.0,["Damage"]=3.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["heavenlysplit"]={["Damage"]=3.0,["Radius"]=24.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=24.0,["Damage"]=3.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["savageclaws"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["chainsofheaven"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["tojirock"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["shatter"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["tojiultfist4"]={["Damage"]=5.0,["Radius"]=24.0,["Cooldown"]=22.0,["PvE"]={["Radius"]=24.0,["Damage"]=5.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["physicalprowess"]={["Damage"]=5.0,["Radius"]=24.0,["Cooldown"]=22.0,["PvE"]={["Radius"]=24.0,["Damage"]=5.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["eviscerate"]={["Endlag"]=0.7,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["skysplitter"]={["Endlag"]=0.7,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["playfulcombo"]={["DamagePerHit"]=2.0,["MaxChargeTime"]=1.14,["MinChargeTime"]=0.5,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["coilingdragon"]={["DamagePerHit"]=2.0,["MaxChargeTime"]=1.14,["MinChargeTime"]=0.5,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["pointblank"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cursedgun"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["ribbreaker"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["frostcalm"]={["Damage"]=8.0,["Cooldown"]=22.0,["CastLength"]=0.85,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["iceactivation"]={["Cooldown"]=0.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maximumtechniquefrostcalm"]={["Damage"]=25.0,["Cooldown"]=26.0,["CastLength"]=2.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["frostcalmmax"]={["Damage"]=25.0,["Cooldown"]=26.0,["CastLength"]=2.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["frostcombo"]={["Radius"]=20.0,["HoldTime"]=0.2,["Cooldown"]=21.0,["PvE"]={["Radius"]=20.0},["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["icedaggers"]={["Damage"]=6.5,["Radius"]=22.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=4.0},["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["icefall"]={["Cooldown"]=26.0,["CastLength"]=2.6833,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["iceformation"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["icesheet"]={["Cooldown"]=0.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["iceberg"]={["Damage"]=65.0,["Cooldown"]=50.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["glaciercrash"]={["Damage"]=65.0,["Cooldown"]=50.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cryoblizzard"]={["Cooldown"]=26.0,["CastLength"]=2.6833,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["uraumeiceskate"]={["Cooldown"]=0.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cryoskate"]={["Cooldown"]=0.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["frostwhirl"]={["Cooldown"]=18.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["uraumespinkick"]={["Cooldown"]=18.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bloodmanipulation"]={["Damage"]=7.0,["Radius"]=20.0,["Range"]=20.0,["Cooldown"]=22.0,["PvE"]={["Radius"]=20.0,["Damage"]=7.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["piercingblood"]={["Cooldown"]=22.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cursedsweep"]={["Cooldown"]=19.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kokusen"]={["Cooldown"]=19.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flyingkick"]={["Damage"]=3.0,["Radius"]=18.0,["Cooldown"]=16.0,["PvE"]={["Radius"]=18.0,["Damage"]=3.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kicks"]={["Damage"]=3.0,["Radius"]=18.0,["Cooldown"]=16.0,["PvE"]={["Radius"]=18.0,["Damage"]=3.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["multipiercingblood"]={["Cooldown"]=22.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["partytablekick"]={["Damage"]=1.0,["HoldTime"]=0.35,["Cooldown"]=18.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cyclonekick"]={["Damage"]=1.0,["HoldTime"]=0.35,["Cooldown"]=18.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["beatdown"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["shinjukubeatdown"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["soulshrine"]={["Cooldown"]=0.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mybrother"]={["Cooldown"]=0.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["truepotential"]={["Damage"]=6.0,["Radius"]=22.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=6.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["8blackflash"]={["Damage"]=6.0,["Radius"]=22.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=6.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["domain"]={["Cooldown"]=7.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["yujidomain"]={["Cooldown"]=7.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["yujipillar"]={["Cooldown"]=17.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["pillarslice"]={["Cooldown"]=17.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["loveburst"]={["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["circlecuts"]={["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["fullblitzcounter"]={["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=true,["IsHeal"]=false,["IsDomain"]=false},["copy"]={["Range"]=18.0,["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["throw"]={["Range"]=18.0,["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["purelove"]={["Range"]=25.0,["Endlag"]=0.6,["Cooldown"]=30.0,["CastLength"]=2.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["dontmove"]={["Range"]=25.0,["Endlag"]=0.6,["Cooldown"]=30.0,["CastLength"]=2.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jacobsladder"]={["Range"]=100.0,["Endlag"]=0.35,["Cooldown"]=0.0,["CastLength"]=2.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lovecombo"]={["Range"]=100.0,["Endlag"]=0.35,["Cooldown"]=0.0,["CastLength"]=2.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["multislash"]={["Endlag"]=0.6,["Cooldown"]=25.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["thinicebreaker"]={["Endlag"]=0.6,["Cooldown"]=25.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["zombieemerge"]={["Cooldown"]=4.0,["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["emerge"]={["Cooldown"]=4.0,["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["zombiesummon"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["summon"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["zombieswipe"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swipe"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["tackle"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["zombietackle"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}}
+local uiSkillByAgent={["BaseCombat"]={["testability"]={["Range"]=39.0,["Cooldown"]=0.0,["Agent"]="BaseCombat",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["voidvfxtest"]={["Range"]=39.0,["Cooldown"]=0.0,["Agent"]="BaseCombat",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["aircombo"]={["Damage"]=5.0,["Range"]=90.0,["Cooldown"]=20.0,["Agent"]="BaseCombat",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["aircounter"]={["Damage"]=5.0,["Range"]=90.0,["Cooldown"]=20.0,["Agent"]="BaseCombat",["IsCounter"]=true,["IsHeal"]=false,["IsDomain"]=false}},["Capri"]={["cyberpsychosis"]={["Radius"]=30.0,["Range"]=70.0,["Cooldown"]=25.0,["CastLength"]=2.2167,["Agent"]="Capri",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cyberwaremalfunction"]={["Damage"]=20.0,["Cooldown"]=12.0,["CastLength"]=1.1667,["Agent"]="Capri",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flatline"]={["Damage"]=40.0,["Range"]=90.0,["Cooldown"]=28.0,["CastLength"]=0.6167,["Agent"]="Capri",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gridlock"]={["Cooldown"]=60.0,["Agent"]="Capri",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Dabura"]={["beyondlight"]={["Cooldown"]=25.0,["CastLength"]=3.0333,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["daburacombo"]={["Cooldown"]=22.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lightspeedcombo"]={["Cooldown"]=22.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["otherworldbetweendarknessandlight"]={["Cooldown"]=65.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["daburadomain"]={["Cooldown"]=65.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["daburatechniquereversal"]={["Damage"]=12.0,["Radius"]=20.0,["Cooldown"]=24.0,["CastLength"]=4.0667,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["techniquereversal"]={["Damage"]=12.0,["Radius"]=20.0,["Cooldown"]=24.0,["CastLength"]=4.0667,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["killingintent"]={["MaxChargeTime"]=1.5,["MinChargeTime"]=0.4,["Cooldown"]=14.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lightspeedkick"]={["Cooldown"]=25.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lightspeed"]={["Cooldown"]=20.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["limitbreaker"]={["Cooldown"]=20.0,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superblackhole"]={["Range"]=12.0,["HoldTime"]=0.03,["Cooldown"]=32.0,["CastLength"]=7.5,["Agent"]="Dabura",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Eso"]={["esobloodrain"]={["Damage"]=8.0,["Radius"]=5.0,["Range"]=80.0,["Cooldown"]=0.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bloodrain"]={["Damage"]=8.0,["Radius"]=5.0,["Range"]=80.0,["Cooldown"]=0.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esodecay"]={["Range"]=45.0,["HoldTime"]=1.38,["Cooldown"]=16.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["decay"]={["Range"]=45.0,["HoldTime"]=1.38,["Cooldown"]=16.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esohuntingblood"]={["Damage"]=5.0,["Range"]=55.0,["Cooldown"]=11.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["huntingblood"]={["Damage"]=5.0,["Range"]=55.0,["Cooldown"]=11.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esoneedlevolley"]={["Damage"]=1.0,["Cooldown"]=7.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["needlevolley"]={["Damage"]=1.0,["Cooldown"]=7.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esorotshot"]={["Damage"]=10.0,["ChargeTime"]=0.483,["Cooldown"]=7.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["rotshot"]={["Damage"]=10.0,["ChargeTime"]=0.483,["Cooldown"]=7.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["tendrilbarrage"]={["Damage"]=16.0,["Radius"]=12.0,["Range"]=85.0,["HoldTime"]=0.5,["Cooldown"]=20.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esotendrilbarrage"]={["Damage"]=16.0,["Radius"]=12.0,["Range"]=85.0,["HoldTime"]=0.5,["Cooldown"]=20.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esowaspsting"]={["FinisherDamage"]=7.0,["Range"]=18.0,["Cooldown"]=0.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["waspsting"]={["FinisherDamage"]=7.0,["Range"]=18.0,["Cooldown"]=0.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esowingglide"]={["Cooldown"]=6.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["wingglide"]={["Cooldown"]=6.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["esowingsweep"]={["Damage"]=14.0,["Radius"]=16.0,["Cooldown"]=8.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["wingsweep"]={["Damage"]=14.0,["Radius"]=16.0,["Cooldown"]=8.0,["Agent"]="Eso",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["FingerBearer"]={["fingerbeam"]={["Damage"]=17.0,["Cooldown"]=14.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerbeam"]={["Damage"]=17.0,["Cooldown"]=14.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["speedblitz"]={["Damage"]=14.0,["Cooldown"]=12.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerblitz"]={["Damage"]=14.0,["Cooldown"]=12.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["blitzrush"]={["Cooldown"]=25.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerblitzrush"]={["Cooldown"]=25.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cursedenergylunge"]={["Damage"]=14.0,["Cooldown"]=14.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingercelunge"]={["Damage"]=14.0,["Cooldown"]=14.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerspiritball"]={["Damage"]=16.0,["Cooldown"]=20.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["spiritball"]={["Damage"]=16.0,["Cooldown"]=20.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["stompygrab"]={["Damage"]=8.0,["Cooldown"]=24.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swallowedfingerstompygrab"]={["Damage"]=8.0,["Cooldown"]=24.0,["Agent"]="FingerBearer",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Gojo"]={["hollowpurple"]={["Cooldown"]=45.0,["CastLength"]=3.3,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["hollowtechniquepurple"]={["Cooldown"]=45.0,["CastLength"]=3.3,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["unlimitedhollowtechnique"]={["Cooldown"]=45.0,["CastLength"]=3.3,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["limitlessrush"]={["Damage"]=4.0,["Radius"]=22.0,["Range"]=10.0,["HoldTime"]=0.04,["Endlag"]=0.55,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=4.0},["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["infinitybeatdown"]={["Damage"]=4.0,["Radius"]=22.0,["Range"]=10.0,["HoldTime"]=0.04,["Endlag"]=0.55,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=4.0},["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lapsepull"]={["Damage"]=6.0,["Radius"]=22.0,["Range"]=70.0,["HoldTime"]=0.2,["Endlag"]=0.65,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=6.0},["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lapseblue"]={["Damage"]=6.0,["Radius"]=22.0,["Range"]=70.0,["HoldTime"]=0.2,["Endlag"]=0.65,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=6.0},["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["redcrash"]={["Cooldown"]=19.0,["CastLength"]=1.75,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["redcounterprog"]={["Cooldown"]=19.0,["CastLength"]=1.75,["Agent"]="Gojo",["IsCounter"]=true,["IsHeal"]=false,["IsDomain"]=false},["redreversal"]={["RedRectangleDamage"]=12.0,["ChargeTime"]=0.75,["Endlag"]=0.5,["NormalEndlag"]=0.6,["Cooldown"]=19.0,["CastLength"]=1.1667,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["reversalred"]={["RedRectangleDamage"]=12.0,["ChargeTime"]=0.75,["Endlag"]=0.5,["NormalEndlag"]=0.6,["Cooldown"]=19.0,["CastLength"]=1.1667,["Agent"]="Gojo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["GojoNew"]={["200hollowpurple"]={["Radius"]=22.0,["Cooldown"]=60.0,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["hollowpurple200"]={["Radius"]=22.0,["Cooldown"]=60.0,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["hollowtechniquepurple"]={["Cooldown"]=45.0,["CastLength"]=3.8833,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["hollowpurplenew"]={["Cooldown"]=45.0,["CastLength"]=3.8833,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["imaginarypurple"]={["Cooldown"]=25.0,["CastLength"]=2.3167,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["limitless"]={["Damage"]=12.0,["DamagePerHit"]=4.0,["Radius"]=32.0,["Range"]=40.0,["Endlag"]=0.45,["Cooldown"]=50.0,["PvE"]={["Radius"]=32.0,["Damage"]=12.0},["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maximumblue"]={["MaxChargeTime"]=1.0,["MinChargeTime"]=0.15,["Cooldown"]=0.5,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maximumred"]={["MaxChargeTime"]=1.0,["MinChargeTime"]=0.15,["Cooldown"]=0.5,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["unlimitedvoidnew"]={["Damage"]=10.0,["Cooldown"]=70.0,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["unlimitedvoid"]={["Damage"]=10.0,["Cooldown"]=70.0,["Agent"]="GojoNew",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Higuruma"]={["deadlysentencing"]={["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["defensivestance"]={["Damage"]=10.0,["Radius"]=22.0,["Cooldown"]=24.0,["PvE"]={["Radius"]=22.0,["Damage"]=10.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["objection"]={["Damage"]=10.0,["Radius"]=22.0,["Cooldown"]=24.0,["PvE"]={["Radius"]=22.0,["Damage"]=10.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gavelboom"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["incarceration"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["extend"]={["Damage"]=6.0,["Radius"]=18.0,["Cooldown"]=15.0,["PvE"]={["Radius"]=18.0,["Damage"]=6.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gavelextend"]={["Damage"]=6.0,["Radius"]=18.0,["Cooldown"]=15.0,["PvE"]={["Radius"]=18.0,["Damage"]=6.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gavelspin"]={["HoldTime"]=0.05,["Cooldown"]=0.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gavelthrows"]={["Range"]=16.0,["Cooldown"]=0.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gaveluppercut"]={["Damage"]=5.0,["Cooldown"]=23.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["repent"]={["Damage"]=5.0,["Cooldown"]=23.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["takethis"]={["Damage"]=5.0,["Cooldown"]=23.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["orderinthecourt"]={["Radius"]=18.0,["Range"]=16.0,["Cooldown"]=28.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["order"]={["Radius"]=18.0,["Range"]=16.0,["Cooldown"]=28.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["summaryjudgment"]={["Damage"]=12.0,["Radius"]=18.0,["Range"]=14.0,["Cooldown"]=30.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["ruling"]={["Damage"]=12.0,["Radius"]=18.0,["Range"]=14.0,["Cooldown"]=30.0,["PvE"]={["Radius"]=18.0},["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["guilty"]={["Range"]=22.0,["Cooldown"]=22.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swiftsentence"]={["Range"]=22.0,["Cooldown"]=22.0,["Agent"]="Higuruma",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Jogo"]={["emberinsects"]={["Damage"]=8.0,["Endlag"]=0.8,["Cooldown"]=21.0,["CastLength"]=0.9167,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["eruptingrush"]={["Damage"]=6.0,["Radius"]=16.0,["Cooldown"]=25.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["volcanoactivation"]={["Damage"]=10.0,["MaxChargeTime"]=1.0,["MinChargeTime"]=0.3,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["incinerationbeam"]={["Damage"]=10.0,["MaxChargeTime"]=1.0,["MinChargeTime"]=0.3,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["heatwave"]={["Damage"]=10.0,["MaxChargeTime"]=1.0,["MinChargeTime"]=0.3,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["scorchingstep"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["rupture"]={["Damage"]=10.0,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["volcaniceruption"]={["Damage"]=10.0,["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flamingflower"]={["Cooldown"]=0.0,["CastLength"]=1.7833,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jogobeams"]={["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flamingbarrage"]={["Cooldown"]=0.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["volcanoblitz"]={["Damage"]=8.0,["Radius"]=26.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=26.0,["Damage"]=8.0},["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jogocombo"]={["Cooldown"]=30.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jogodomain"]={["Range"]=100.0,["Cooldown"]=10.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["coffinoftheironmountain"]={["Range"]=100.0,["Cooldown"]=10.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["infernalgrasp"]={["Damage"]=8.0,["Radius"]=26.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=26.0,["Damage"]=8.0},["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jogohands"]={["Damage"]=8.0,["Radius"]=26.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=26.0,["Damage"]=8.0},["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maxmeteor"]={["Cooldown"]=28.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maximummeteor"]={["Cooldown"]=46.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["meteorrain"]={["Cooldown"]=46.0,["Agent"]="Jogo",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Kechizu"]={["kechizubloodbeam"]={["Damage"]=3.0,["Range"]=55.0,["Cooldown"]=12.0,["CastLength"]=3.0667,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bloodbeam"]={["Damage"]=3.0,["Range"]=55.0,["Cooldown"]=12.0,["CastLength"]=3.0667,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bloodrush"]={["Damage"]=5.0,["Cooldown"]=15.0,["CastLength"]=5.1833,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kechizubloodrush"]={["Damage"]=5.0,["Cooldown"]=15.0,["CastLength"]=5.1833,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kechizubloodspit"]={["Damage"]=8.0,["Radius"]=18.0,["Range"]=20.0,["Cooldown"]=7.0,["CastLength"]=1.0,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bloodspit"]={["Damage"]=8.0,["Radius"]=18.0,["Range"]=20.0,["Cooldown"]=7.0,["CastLength"]=1.0,["Agent"]="Kechizu",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Mahoraga"]={["divinecombo"]={["Cooldown"]=40.0,["Agent"]="Mahoraga",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["impale"]={["Cooldown"]=0.0,["Agent"]="Mahoraga",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["worldcuttingslash"]={["Cooldown"]=50.0,["Agent"]="Mahoraga",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["skullbreaker"]={["Endlag"]=1.0,["Cooldown"]=0.0,["Agent"]="Mahoraga",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["worldbisectingslash"]={["Cooldown"]=50.0,["Agent"]="Mahoraga",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Malenia"]={["maleniagrab"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["piercethyenemy"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maleniakick"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kickofrot"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["slashforthmyblade"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maleniaupslashdownslash"]={["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["waterfowldance"]={["Damage"]=4.0,["Range"]=20.0,["Cooldown"]=20.0,["Agent"]="Malenia",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["MegaKnight"]={["barrage"]={["Damage"]=8.0,["Cooldown"]=12.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["megabarrage"]={["Damage"]=8.0,["Cooldown"]=12.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["leap"]={["Damage"]=25.0,["Endlag"]=0.5,["Cooldown"]=7.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["megaleap"]={["Damage"]=25.0,["Endlag"]=0.5,["Cooldown"]=7.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["spin"]={["Cooldown"]=10.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["megaspin"]={["Cooldown"]=10.0,["Agent"]="MegaKnight",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Megumi"]={["piercingox"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bullattack"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["rounddeer"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=true,["IsDomain"]=false},["piercingwater"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["elephant"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["worldcuttingslash"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mahoragatransform"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["takeover"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mahoragatransformtest"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maxnue"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["thundercalamity"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["agito"]={["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["totality"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["divinedogs"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["doggydash"]={["Range"]=50.0,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["rabbitescape"]={["HoldTime"]=0.2,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["shadowdig"]={["HoldTime"]=0.2,["Cooldown"]=0.0,["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["shikigamislam"]={["Damage"]=4.0,["Radius"]=18.0,["Range"]=70.0,["Cooldown"]=26.0,["PvE"]={["Radius"]=18.0,["Damage"]=4.0},["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["snakeattack"]={["Damage"]=4.0,["Radius"]=18.0,["Range"]=70.0,["Cooldown"]=26.0,["PvE"]={["Radius"]=18.0,["Damage"]=4.0},["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gamma"]={["Damage"]=4.0,["Radius"]=18.0,["Range"]=70.0,["Cooldown"]=26.0,["PvE"]={["Radius"]=18.0,["Damage"]=4.0},["Agent"]="Megumi",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Miwa"]={["batto"]={["Radius"]=18.0,["MaxChargeTime"]=1.2,["MinChargeTime"]=0.15,["Cooldown"]=22.0,["PvE"]={["Radius"]=18.0},["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["finalvow"]={["Range"]=50.0,["Cooldown"]=100.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lionssong"]={["Damage"]=12.0,["Cooldown"]=18.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["quickdraw"]={["Damage"]=12.0,["Cooldown"]=18.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["quickdrawprog"]={["Cooldown"]=18.0,["CastLength"]=1.4333,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flashdraw"]={["Cooldown"]=18.0,["CastLength"]=1.4333,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["risingstar"]={["Damage"]=5.0,["Cooldown"]=18.0,["CastLength"]=1.9,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["supercuts"]={["Range"]=50.0,["Cooldown"]=20.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superquickdraw"]={["Damage"]=15.0,["Cooldown"]=18.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superlionssong"]={["Damage"]=15.0,["Cooldown"]=18.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superslash"]={["Cooldown"]=0.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["simpleslash"]={["Cooldown"]=22.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swiftcuts"]={["Cooldown"]=22.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["upperslash"]={["Cooldown"]=0.0,["Agent"]="Miwa",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Nobara"]={["facebreaker"]={["Damage"]=3.0,["Radius"]=16.0,["Endlag"]=0.5,["Cooldown"]=0.0,["PvE"]={["Radius"]=16.0},["Agent"]="Nobara",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["detonate"]={["Damage"]=2.5,["Radius"]=64.0,["Cooldown"]=12.0,["Agent"]="Nobara",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["nailvolley"]={["Damage"]=2.5,["Radius"]=64.0,["Cooldown"]=12.0,["Agent"]="Nobara",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["risinghammer"]={["Damage"]=5.0,["Radius"]=18.0,["Endlag"]=0.5,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0,["Damage"]=5.0},["Agent"]="Nobara",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Sukuna"]={["dissect"]={["DamagePerCut"]=1.0,["Range"]=30.0,["Endlag"]=1.0,["Cooldown"]=20.0,["CastLength"]=4.3458,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["dismantle"]={["DamagePerCut"]=1.0,["Range"]=30.0,["Endlag"]=1.0,["Cooldown"]=20.0,["CastLength"]=4.3458,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["worldcuttingslash"]={["Endlag"]=1.0,["Cooldown"]=0.0,["CastLength"]=0.7,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["dismantlenet"]={["Endlag"]=1.0,["Cooldown"]=0.0,["CastLength"]=0.7,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["divinity"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["divineweapon"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["fuga"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["malevolentshrine"]={["Cooldown"]=75.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["incompleteshrine"]={["Cooldown"]=75.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["newshrine"]={["Cooldown"]=75.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["slicendice"]={["Endlag"]=0.5,["Cooldown"]=18.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["oldslice"]={["Endlag"]=0.5,["Cooldown"]=18.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mercilessslice"]={["Endlag"]=0.5,["Cooldown"]=18.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["realjujutsuprog"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kingspressure"]={["Cooldown"]=0.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["slice"]={["Endlag"]=0.5,["Cooldown"]=18.0,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["webcleaveprog"]={["Damage"]=9.0,["Cooldown"]=22.0,["CastLength"]=1.4833,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["focusedweb"]={["Damage"]=9.0,["Cooldown"]=22.0,["CastLength"]=1.4833,["Agent"]="Sukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Takaba"]={["carincat"]={["Cooldown"]=22.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["defibrillator"]={["Damage"]=9.0,["ChargeTime"]=1.2167,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["clear"]={["Damage"]=9.0,["ChargeTime"]=1.2167,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mywifi"]={["Damage"]=7.0,["Radius"]=24.0,["Cooldown"]=25.0,["PvE"]={["Radius"]=24.0,["Damage"]=7.0},["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["redisbanned"]={["Range"]=35.0,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["takabaawaken"]={["Range"]=50.0,["Cooldown"]=5.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["takabarush"]={["Damage"]=8.0,["Cooldown"]=0.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["runninggag"]={["Damage"]=8.0,["Cooldown"]=0.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["underarrest"]={["Range"]=35.0,["Cooldown"]=24.0,["PvE"]={},["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["watchout"]={["Radius"]=3.5,["Range"]=40.0,["Cooldown"]=0.0,["CastLength"]=0.6333,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["clogged"]={["Radius"]=3.5,["Range"]=40.0,["Cooldown"]=0.0,["CastLength"]=0.6333,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["pow"]={["Damage"]=0.0,["Cooldown"]=15.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["boxingglove"]={["Damage"]=0.0,["Cooldown"]=15.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["slaphand"]={["Damage"]=0.0,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["bam"]={["Damage"]=0.0,["Cooldown"]=18.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["oops"]={["Damage"]=0.0,["Cooldown"]=12.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["slipperyfloor"]={["Damage"]=0.0,["Cooldown"]=12.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["woosh"]={["Cooldown"]=12.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superjump"]={["Cooldown"]=12.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["underarrestawaken"]={["Range"]=17.5,["Cooldown"]=24.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["arrest"]={["Range"]=17.5,["Cooldown"]=24.0,["Agent"]="Takaba",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Thukuna"]={["americanfuga"]={["Cooldown"]=15.0,["CastLength"]=1.6833,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["benevolentshrine"]={["Cooldown"]=70.0,["CastLength"]=0.75,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["aisummon"]={["Range"]=110.0,["Cooldown"]=0.0,["CastLength"]=0.9667,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["polyai"]={["Range"]=110.0,["Cooldown"]=0.0,["CastLength"]=0.9667,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["worldcuttingslam"]={["Cooldown"]=6.5,["Agent"]="Thukuna",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Toji"]={["playfulcloud"]={["Damage"]=8.0,["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0,["Damage"]=8.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["dropkick"]={["Damage"]=8.0,["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0,["Damage"]=8.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["gun"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["spearrush"]={["Damage"]=3.0,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["isohnccombo"]={["Damage"]=3.0,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["severingfang"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["fists"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["soulsplitkatana"]={["Damage"]=5.0,["Radius"]=24.0,["Cooldown"]=22.0,["PvE"]={["Radius"]=24.0,["Damage"]=5.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["immensestrength"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["superhumanstrength"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["brokencloudtp"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["playfulrage"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["brokenplayfulcloud"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["isohpull"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["heavenlypull"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["invertedspear"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["heavenlyspin"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["isohspin"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["judgementslashes"]={["Damage"]=3.0,["Radius"]=24.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=24.0,["Damage"]=3.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["heavenlysplit"]={["Damage"]=3.0,["Radius"]=24.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=24.0,["Damage"]=3.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["savageclaws"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["chainsofheaven"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["tojirock"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["shatter"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["tojiultfist4"]={["Damage"]=5.0,["Radius"]=24.0,["Cooldown"]=22.0,["PvE"]={["Radius"]=24.0,["Damage"]=5.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["physicalprowess"]={["Damage"]=5.0,["Radius"]=24.0,["Cooldown"]=22.0,["PvE"]={["Radius"]=24.0,["Damage"]=5.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["eviscerate"]={["Endlag"]=0.7,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["skysplitter"]={["Endlag"]=0.7,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["playfulcombo"]={["DamagePerHit"]=2.0,["MaxChargeTime"]=1.14,["MinChargeTime"]=0.5,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["coilingdragon"]={["DamagePerHit"]=2.0,["MaxChargeTime"]=1.14,["MinChargeTime"]=0.5,["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["pointblank"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cursedgun"]={["Cooldown"]=0.0,["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["ribbreaker"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Toji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Uraume"]={["frostcalm"]={["Damage"]=8.0,["Cooldown"]=22.0,["CastLength"]=0.85,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["iceactivation"]={["Cooldown"]=0.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["maximumtechniquefrostcalm"]={["Damage"]=25.0,["Cooldown"]=26.0,["CastLength"]=2.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["frostcalmmax"]={["Damage"]=25.0,["Cooldown"]=26.0,["CastLength"]=2.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["frostcombo"]={["Radius"]=20.0,["HoldTime"]=0.2,["Cooldown"]=21.0,["PvE"]={["Radius"]=20.0},["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["icedaggers"]={["Damage"]=6.5,["Radius"]=22.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=4.0},["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["icefall"]={["Cooldown"]=26.0,["CastLength"]=2.6833,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["iceformation"]={["Radius"]=20.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=20.0},["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["icesheet"]={["Cooldown"]=0.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["iceberg"]={["Damage"]=65.0,["Cooldown"]=50.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["glaciercrash"]={["Damage"]=65.0,["Cooldown"]=50.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cryoblizzard"]={["Cooldown"]=26.0,["CastLength"]=2.6833,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["uraumeiceskate"]={["Cooldown"]=0.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cryoskate"]={["Cooldown"]=0.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["frostwhirl"]={["Cooldown"]=18.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["uraumespinkick"]={["Cooldown"]=18.0,["Agent"]="Uraume",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Yuji"]={["bloodmanipulation"]={["Damage"]=7.0,["Radius"]=20.0,["Range"]=20.0,["Cooldown"]=22.0,["PvE"]={["Radius"]=20.0,["Damage"]=7.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["piercingblood"]={["Cooldown"]=22.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cursedsweep"]={["Cooldown"]=19.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kokusen"]={["Cooldown"]=19.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["flyingkick"]={["Damage"]=3.0,["Radius"]=18.0,["Cooldown"]=16.0,["PvE"]={["Radius"]=18.0,["Damage"]=3.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["kicks"]={["Damage"]=3.0,["Radius"]=18.0,["Cooldown"]=16.0,["PvE"]={["Radius"]=18.0,["Damage"]=3.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["multipiercingblood"]={["Cooldown"]=22.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["partytablekick"]={["Damage"]=1.0,["HoldTime"]=0.35,["Cooldown"]=18.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["cyclonekick"]={["Damage"]=1.0,["HoldTime"]=0.35,["Cooldown"]=18.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["beatdown"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["shinjukubeatdown"]={["Radius"]=18.0,["Cooldown"]=0.0,["PvE"]={["Radius"]=18.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["soulshrine"]={["Cooldown"]=0.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["mybrother"]={["Cooldown"]=0.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["truepotential"]={["Damage"]=6.0,["Radius"]=22.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=6.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["8blackflash"]={["Damage"]=6.0,["Radius"]=22.0,["Endlag"]=0.45,["Cooldown"]=0.0,["PvE"]={["Radius"]=22.0,["Damage"]=6.0},["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["domain"]={["Cooldown"]=7.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["yujidomain"]={["Cooldown"]=7.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=true},["yujipillar"]={["Cooldown"]=17.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["pillarslice"]={["Cooldown"]=17.0,["Agent"]="Yuji",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Yuta"]={["loveburst"]={["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["circlecuts"]={["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["fullblitzcounter"]={["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=true,["IsHeal"]=false,["IsDomain"]=false},["copy"]={["Range"]=18.0,["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["throw"]={["Range"]=18.0,["Endlag"]=0.4,["Cooldown"]=0.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["purelove"]={["Range"]=25.0,["Endlag"]=0.6,["Cooldown"]=30.0,["CastLength"]=2.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["dontmove"]={["Range"]=25.0,["Endlag"]=0.6,["Cooldown"]=30.0,["CastLength"]=2.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["jacobsladder"]={["Range"]=100.0,["Endlag"]=0.35,["Cooldown"]=0.0,["CastLength"]=2.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["lovecombo"]={["Range"]=100.0,["Endlag"]=0.35,["Cooldown"]=0.0,["CastLength"]=2.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["multislash"]={["Endlag"]=0.6,["Cooldown"]=25.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["thinicebreaker"]={["Endlag"]=0.6,["Cooldown"]=25.0,["Agent"]="Yuta",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}},["Zombie"]={["zombieemerge"]={["Cooldown"]=4.0,["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["emerge"]={["Cooldown"]=4.0,["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["zombiesummon"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["summon"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["zombieswipe"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["swipe"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["tackle"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false},["zombietackle"]={["Agent"]="Zombie",["IsCounter"]=false,["IsHeal"]=false,["IsDomain"]=false}}}
+
+-- UI fallback for executors that cannot require the game's ModuleScripts.
+-- Paths, cooldown fields, card keys and summary titles come from the supplied place.
+do
+    local keyCodes = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four,
+        Enum.KeyCode.Five, Enum.KeyCode.Six, Enum.KeyCode.Seven, Enum.KeyCode.Eight, Enum.KeyCode.Nine, Enum.KeyCode.Zero }
+    local heldKeys, clicked = {}, nil
+    local skillRetry = {}
+    local skillWatch = {}
+    local offerRoot, offerAt, offerNext, offerAttempts
+    local summaryRoot, summaryAt, replayNext, replayAttempts
+    local function text(value) return tostring(value or ""):gsub("<.->", "") end
+    local function normalized(value) return text(value):lower():gsub("[^%w]", "") end
+    local function visible(object)
+        if not object or not object.Parent then return false end
+        local current = object
+        while current and current ~= playerGui do
+            if current:IsA("GuiObject") and not current.Visible then return false end
+            if current:IsA("ScreenGui") and not current.Enabled then return false end
+            if current:IsA("CanvasGroup") and current.GroupTransparency >= 0.98 then return false end
+            current = current.Parent
+        end
+        return true
+    end
+    local function interface()
+        local run = playerGui:FindFirstChild("PVERun")
+        return run and run:FindFirstChild("Interface")
+    end
+    local function virtual()
+        local ok, value = pcall(game.GetService, game, "VirtualInputManager")
+        return ok and value or nil
+    end
+    function nativeUI.key(index, hold)
+        local key, vim = keyCodes[index], virtual()
+        if not key or not vim or UserInputService:GetFocusedTextBox() or heldKeys[key] then return false end
+        local ok, err = pcall(vim.SendKeyEvent, vim, true, key, false, game)
+        if not ok then notice("ui-input", tostring(err)); return false end
+        heldKeys[key] = vim
+        table.insert(workers, task.delay(hold or 0.12, function()
+            if heldKeys[key] == vim then
+                pcall(vim.SendKeyEvent, vim, false, key, false, game)
+                heldKeys[key] = nil
+            end
+        end))
+        return true
+    end
+    function nativeUI.inputPoint(camera)
+        local view = camera.ViewportSize
+        local main = ui.window and ui.window.main
+        local points = { {0.85,0.55}, {0.96,0.45}, {0.96,0.72}, {0.04,0.45}, {0.5,0.1} }
+        for _, point in ipairs(points) do
+            local x,y = math.floor(view.X*point[1]),math.floor(view.Y*point[2])
+            local blocked = false
+            if main and main.Visible and not ui.window.hidden then
+                local p,s = main.AbsolutePosition,main.AbsoluteSize
+                blocked = x >= p.X-12 and x <= p.X+s.X+12 and y >= p.Y-56 and y <= p.Y+s.Y+56
+            end
+            if not blocked then
+                local ok, objects = pcall(playerGui.GetGuiObjectsAtPosition, playerGui, x, y)
+                if ok then
+                    for _, object in ipairs(objects) do
+                        if object:IsA("GuiButton") or object:IsA("TextBox") then blocked = true; break end
+                    end
+                end
+            end
+            if not blocked then
+                telemetry.inputPoint = {x=x,y=y}
+                return x,y
+            end
+        end
+        return nil,nil
+    end
+    local function click(button, alternate, hold)
+        local vim = virtual()
+        if not vim or not visible(button) or UserInputService:GetFocusedTextBox() then return false end
+        if ui.window and not ui.window.hidden then
+            if not ui.window.animating and type(ui.window.Hide)=="function" then ui.window:Hide() end
+            return false
+        end
+        if ui.window and ui.window.animating then return false end
+        local p,s = button.AbsolutePosition,button.AbsoluteSize
+        local x,y = p.X+s.X*0.5,p.Y+s.Y*0.5
+        if alternate then
+            local ok,inset = pcall(function() return game:GetService("GuiService"):GetGuiInset() end)
+            if ok then x+=inset.X; y+=inset.Y end
+        end
+        local camera = Workspace.CurrentCamera
+        if not camera or s.X<=0 or s.Y<=0 or x<0 or y<0 or x>camera.ViewportSize.X or y>camera.ViewportSize.Y then return false end
         setAttack(false)
-        releaseSkill()
-        stopMotion()
-        statusText = "Đang chờ NPC RegisteredNPC trong phạm vi " .. preset.radius
-        return
+        local ok,err = pcall(vim.SendMouseButtonEvent,vim,x,y,0,true,game,0)
+        if not ok then notice("ui-input",tostring(err)); return false end
+        clicked = {vim=vim,x=x,y=y}
+        local pending = clicked
+        table.insert(workers,task.delay(hold or 0.08,function()
+            if clicked == pending then
+                pcall(vim.SendMouseButtonEvent,vim,x,y,0,false,game,0)
+                clicked = nil
+            end
+        end))
+        return true
     end
-    local targetRoot = npcRoot(currentTarget)
-    if not targetRoot then return end
-    local targetPosition = targetRoot.Position
-    local ready, totalSkills = skillAvailability()
-    local casting = isCasting()
-    local cooldownRetreat = settings.retreat and settings.skills and totalSkills > 0 and #ready == 0 and not casting
-    if retreating then
-        cooldownRetreat = settings.retreat and settings.skills and totalSkills > 0 and #ready == 0
+    local function cardDefinition(card)
+        local labels,title,seenTitles = {},{},{}
+        for _, object in ipairs(card:GetDescendants()) do
+            if object:IsA("TextLabel") and object.Text~="" then
+                local value = text(object.Text)
+                table.insert(labels,value)
+                local ancestor = object
+                while ancestor and ancestor~=card do
+                    if ancestor.Name=="Title" then if not seenTitles[value] then table.insert(title,value);seenTitles[value]=true end;break end
+                    ancestor=ancestor.Parent
+                end
+            end
+        end
+        local name=table.concat(title," ")
+        local definition=uiCardData[normalized(name)]
+        if not definition then
+            local all=normalized(table.concat(labels," "))
+            for token,known in pairs(uiCardData) do
+                if #token>4 and all:find(token,1,true) then definition=known; break end
+            end
+        end
+        definition=definition and table.clone(definition) or {Id=name,Name=name,Stats={}}
+        definition.Description=table.concat(labels," ")
+        return definition
     end
-    local danger
-    if settings.dodge then
+    local skillFailures={}
+    local castSession,lastLayout
+    local function cooldown(slot)
+        local label=slot and slot:FindFirstChild("cooldownNumber")
+        return label and tonumber(text(label.Text):match("(%d+%.?%d*)")) or 0
+    end
+    function nativeUI.resetCombat()
+        skillRetry={};skillWatch={};skillFailures={};castSession=nil;lastLayout=nil
+    end
+    function nativeUI.getSkills(now,ignoreCastLock)
+        local hotbar=playerGui:FindFirstChild("Hotbar")
+        local panel=hotbar and hotbar:FindFirstChild("Interface")
+        local buttons=panel and panel:FindFirstChild("buttons")
+        local ready,total,slots,signature,votes={},0,{},{},{}
+        if not buttons or nativeUI.overlayBusy then return ready,total end
+        for _,slot in ipairs(buttons:GetChildren()) do
+            local index=tonumber(slot.Name)
+            local label=slot:FindFirstChild("slotName")
+            if not index or not keyCodes[index] or not label or label.Text=="" or not visible(slot) then continue end
+            local name=text(label.Text)
+            table.insert(slots,{index=index,name=name,button=slot})
+            table.insert(signature,tostring(index).."="..normalized(name))
+            for agent,data in pairs(uiSkillByAgent) do
+                if data[normalized(name)] then votes[agent]=(votes[agent] or 0)+1 end
+            end
+        end
+        table.sort(signature)
+        local layout=table.concat(signature,";")
+        if lastLayout~=layout then
+            skillRetry={};skillWatch={};skillFailures={};lastLayout=layout
+            nativeUI.hotbarSignature=layout
+        end
+        local bestAgent,bestVotes
+        for agent,count in pairs(votes) do
+            if not bestVotes or count>bestVotes or count==bestVotes and agent<bestAgent then bestAgent,bestVotes=agent,count end
+        end
+        nativeUI.characterName=bestAgent or "Hotbar hiện tại"
+        for _,entry in ipairs(slots) do
+            total+=1
+            local locked=entry.button:FindFirstChild("CastCrippleOverlay")
+            if not ignoreCastLock and locked and locked.Visible or cooldown(entry.button)>0 or now<(skillRetry[entry.index] or 0) then continue end
+            local token=normalized(entry.name)
+            local agentData=bestAgent and uiSkillByAgent[bestAgent]
+            local data=table.clone(agentData and agentData[token] or uiSkillData[token] or {})
+            data.UIKey=entry.index
+            if token:find("counter",1,true) then data.IsCounter=true end
+            entry.data=data
+            table.insert(ready,entry)
+        end
+        table.sort(ready,function(a,b) return a.index<b.index end)
+        return ready,total
+    end
+    function nativeUI.isCasting()
+        local hotbar=playerGui:FindFirstChild("Hotbar")
+        local panel=hotbar and hotbar:FindFirstChild("Interface")
+        local buttons=panel and panel:FindFirstChild("buttons")
+        local count,blocked=0,0
+        if buttons then for _,slot in ipairs(buttons:GetChildren()) do
+            local label=slot:FindFirstChild("slotName")
+            if tonumber(slot.Name) and label and label.Text~="" then
+                count+=1
+                local overlay=slot:FindFirstChild("CastCrippleOverlay")
+                if overlay and overlay.Visible then blocked+=1 end
+            end
+        end end
+        return count>0 and count==blocked
+    end
+    function nativeUI.skillBusy(now)
+        if not castSession then return false end
+        if castSession.character~=player.Character or now>=castSession.deadline then castSession=nil;return false end
+        if now<castSession.softUntil then return true end
+        if nativeUI.isCasting() then return true end
+        castSession=nil;return false
+    end
+    function nativeUI.activateSkill(slot,now)
+        local hold=math.clamp(tonumber(slot.hold or slot.data.ChargeTime or slot.data.HoldTime) or 0.18,0.12,1.4)
+        local sent
+        if (skillFailures[slot.index] or 0)>0 and slot.button then sent=click(slot.button,false,hold)
+        else sent=nativeUI.key(slot.index,hold) or slot.button and click(slot.button,false,hold) end
+        if not sent then return false end
+        skillRetry[slot.index]=now+3
+        skillWatch[slot.index]={name=slot.name,sentAt=now}
+        local duration=math.clamp(hold+(tonumber(slot.data.Endlag or slot.data.NormalEndlag) or 0.5)+0.2,0.45,2.5)
+        local long=math.clamp(tonumber(slot.data.CastLength) or duration,0.5,11)
+        castSession={character=player.Character,softUntil=now+duration,deadline=now+math.max(duration+1,long+1)}
+        telemetry.skillKeyRequests=(telemetry.skillKeyRequests or 0)+1
+        return true
+    end
+    function nativeUI.observeSkills(now)
+        local hotbar=playerGui:FindFirstChild("Hotbar")
+        local panel=hotbar and hotbar:FindFirstChild("Interface")
+        local buttons=panel and panel:FindFirstChild("buttons")
+        for index,pending in pairs(skillWatch) do
+            local slot=buttons and buttons:FindFirstChild(tostring(index))
+            if cooldown(slot)>0.95 then
+                telemetry.skillUICooldownAcknowledgements=(telemetry.skillUICooldownAcknowledgements or 0)+1
+                telemetry.lastSkillAcknowledged=pending.name
+                skillFailures[index]=0;skillWatch[index]=nil
+            elseif now-pending.sentAt>1.6 then
+                skillFailures[index]=(skillFailures[index] or 0)+1;skillWatch[index]=nil
+            end
+        end
+    end
+
+    function nativeUI.roundStep(now)
+        local root=interface()
+        nativeUI.overlayBusy=false
+        if not root then return end
+        local header=root:FindFirstChild("Header")
+        nativeUI.observation=nativeUI.observation or {}
+        if header and header:IsA("TextLabel") then
+            local value=text(header.Text)
+            automation.status=value
+            nativeUI.observation.header=value
+            if telemetry.awaitingReplayTransition and value:match("WAVE%s+1/")
+                and value~=telemetry.replayHeaderBefore then
+                telemetry.uiReplayTransitions=(telemetry.uiReplayTransitions or 0)+1
+                telemetry.awaitingReplayTransition=false
+            end
+        end
+        local held=root:FindFirstChild("HeldStrip")
+        local ids={}
+        if held then for _,item in ipairs(held:GetChildren()) do
+            if item:IsA("GuiObject") then table.insert(ids,item.Name) end
+        end end
+        nativeUI.observation.heldCards=ids
+        local picker=root:FindFirstChild("AugmentPicker")
+        local row=picker and picker:FindFirstChild("Row")
+        local cards={}
+        if row then for _,card in ipairs(row:GetChildren()) do
+            local index=tonumber(card.Name:match("^Card(%d+)$"))
+            if index and card:IsA("GuiButton") then table.insert(cards,{card=card,index=index}) end
+        end end
+        if #cards>0 then
+            nativeUI.overlayBusy=true
+            automation.paused="Đang chọn card · UI gốc"
+            if row~=offerRoot then offerRoot,offerAt,offerNext,offerAttempts=row,now,now+2.2,0 end
+            if settings.autoCards and now>=offerNext and offerAttempts<6 then
+                local best
+                for _,entry in ipairs(cards) do
+                    if not visible(entry.card) or not entry.card.Selectable then continue end
+                    local definition=cardDefinition(entry.card)
+                    local gem=automation.isGemReward(definition)
+                    local score=automation.scoreCard(definition)+(settings.preferGems and gem and 1000000 or 0)
+                    if not best or score>best.score then best={index=entry.index,card=entry.card,id=definition.Id,name=definition.Name,score=score,gem=gem} end
+                end
+                if best then
+                    setAttack(false)
+                    if nativeUI.key(best.index,0.12) or click(best.card,offerAttempts%2==1) then
+                        offerNext,offerAttempts=now+1.2,offerAttempts+1
+                        automation.cardStatus="Đã gửi chọn "..best.name..(best.gem and " · tăng gem" or " · ưu tiên DPS")
+                        telemetry.uiCardRequests=(telemetry.uiCardRequests or 0)+1
+                        telemetry.lastCardRequested={id=best.id,name=best.name,index=best.index,gem=best.gem}
+                    end
+                end
+            end
+        else offerRoot=nil end
+        local summary=root:FindFirstChild("Summary")
+        if not summary or not visible(summary) then summaryRoot=nil; return end
+        nativeUI.overlayBusy=true
+        automation.paused="Vòng chơi đã kết thúc"
+        local complete,failed,seconds=false,false,nil
+        for _,object in ipairs(summary:GetDescendants()) do
+            if object:IsA("TextLabel") and visible(object) then
+                local value=text(object.Text)
+                if value=="RUN COMPLETE" and object.TextTransparency<0.95 then complete=true end
+                if value=="RUN FAILED" and object.TextTransparency<0.95 then failed=true end
+                if object.Name=="Seconds" then seconds=tonumber(value:match("^(%d+%.?%d*)s$")) end
+            end
+        end
+        if summary~=summaryRoot then summaryRoot,summaryAt,replayNext,replayAttempts=summary,now,now+1,0 end
+        local returnNode=summary:FindFirstChild("Return",true)
+        local replayNode=summary:FindFirstChild("Replay",true)
+        local userName=tostring(player.UserId)
+        if returnNode and returnNode:FindFirstChild(userName,true) then
+            nativeUI.observation.vote="Return"
+            automation.status="Bạn đã chọn về sảnh"; return
+        end
+        if replayNode and replayNode:FindFirstChild(userName,true) then
+            nativeUI.observation.vote="Replay"
+            automation.status="Game đã nhận Replay · UI gốc"; return
+        end
+        if not settings.autoReplay or not (complete or failed) or not seconds or seconds<=0
+            or not replayNode or now<replayNext or replayAttempts>=5 then return end
+        local button=replayNode:IsA("GuiButton") and replayNode or replayNode:FindFirstChildWhichIsA("GuiButton",true)
+        if button and click(button,replayAttempts%2==1) then
+            replayAttempts+=1;replayNext=now+2
+            telemetry.uiReplayRequests=(telemetry.uiReplayRequests or 0)+1
+            telemetry.awaitingReplayTransition=true
+            telemetry.uiReplayOutcome=failed and "Failed" or "Completed"
+            telemetry.replayHeaderBefore=nativeUI.observation.header
+            automation.status="Đã bấm Replay sau "..(failed and "thua" or "thắng").." · chờ game"
+        end
+    end
+    function nativeUI.cleanup()
+        for key,vim in pairs(heldKeys) do pcall(vim.SendKeyEvent,vim,false,key,false,game) end
+        table.clear(heldKeys)
+        if clicked then
+            pcall(clicked.vim.SendMouseButtonEvent,clicked.vim,clicked.x,clicked.y,0,false,game,0)
+            clicked=nil
+        end
+    end
+end
+
+
+-- Client positioning and NPC hurtbox size. Server damage remains authoritative.
+do
+    local originals = setmetatable({}, {__mode="k"})
+    local nextUpdate=0
+    local function hurtbox(model)
+        local part=model:FindFirstChild("NPCHurtbox",true)
+        return part and part:IsA("BasePart") and part or nil
+    end
+    function overhead.originalSize(part)
+        local entry=originals[part]
+        return entry and entry.original or part.Size
+    end
+    function overhead.restoreHitboxes()
+        for part,entry in pairs(originals) do
+            if part.Parent and part.Size==entry.applied then part.Size=entry.original end
+            originals[part]=nil
+        end
+        telemetry.expandedHitboxes=0
+    end
+    function overhead.hitboxStep(now)
+        if now<nextUpdate then return end
+        nextUpdate=now+0.25
+        if not settings.expandHitbox or not settings.enabled then overhead.restoreHitboxes();return end
+        local active={}
+        local multiplier=math.clamp(tonumber(settings.hitboxScale) or 1.5,1,2.5)
         for model in pairs(candidates) do
-            local part = npcRoot(model)
-            if part and npcAlive(model) and (part.Position - root.Position).Magnitude < 28 and npcThreat(model) then
-                danger = model
-                break
+            local part=hurtbox(model)
+            if not part or part.CanCollide or not npcAlive(model) then continue end
+            local entry=originals[part]
+            if not entry then entry={original=part.Size}; originals[part]=entry
+            elseif part.Size~=entry.applied then entry.original=part.Size end
+            local size=entry.original
+            entry.applied=Vector3.new(math.max(size.X,math.min(24,size.X*multiplier)),
+                math.max(size.Y,math.min(24,size.Y*multiplier)),math.max(size.Z,math.min(24,size.Z*multiplier)))
+            if part.Size~=entry.applied then part.Size=entry.applied end
+            active[part]=true
+        end
+        local count=0
+        for part,entry in pairs(originals) do
+            if not active[part] then
+                if part.Parent and part.Size==entry.applied then part.Size=entry.original end
+                originals[part]=nil
+            else count+=1 end
+        end
+        telemetry.expandedHitboxes=count
+    end
+    function overhead.distance(model,point)
+        local box=hurtbox(model)
+        if not box then local part=npcRoot(model);return part and (part.Position-point).Magnitude or math.huge end
+        local half=overhead.originalSize(box)*0.5
+        local localPoint=box.CFrame:PointToObjectSpace(point)
+        local closest=box.CFrame:PointToWorldSpace(Vector3.new(math.clamp(localPoint.X,-half.X,half.X),
+            math.clamp(localPoint.Y,-half.Y,half.Y),math.clamp(localPoint.Z,-half.Z,half.Z)))
+        return (closest-point).Magnitude
+    end
+    function overhead.canBlock(model)
+        local action=tostring(model:GetAttribute("NPCActionAnimation") or ""):lower()
+        local kind=tostring(model:GetAttribute("NPCArchetype") or model.Name):lower()
+        return action:find("block",1,true)~=nil or action:find("guard",1,true)~=nil
+            or kind:find("fighter",1,true)~=nil or model:GetAttribute("Blocking")==true
+    end
+end
+
+-- Exact boss animation IDs from the supplied AnimationData.
+-- Guards the native CameraCutscene entry; never stops the boss's animation.
+do
+    local scenes={
+        ["131129673890114"]="Dabura intro",["111223663167727"]="Dabura phase 2",
+        ["114301092021158"]="Finger Bearer intro",["87128278602342"]="Finger Bearer phase 2",
+        ["139427332331210"]="Eso Wing King",
+    }
+    local cameras={
+        ["101338578685242"]="Dabura intro",["140448965521308"]="Dabura phase 2",
+        ["74941950042781"]="Finger Bearer intro",["108368450825770"]="Finger Bearer phase 2",
+    }
+    local watched,active={},setmetatable({}, {__mode="k"})
+    local stopped=setmetatable({}, {__mode="k"})
+    local guardedCharacter,originalAttribute
+    local function animationId(track)
+        return track.Animation and tostring(track.Animation.AnimationId):match("%d+") or nil
+    end
+    local function releaseGuard()
+        if guardedCharacter and guardedCharacter.Parent and guardedCharacter:GetAttribute("CameraCutscene")==true then
+            guardedCharacter:SetAttribute("CameraCutscene",originalAttribute)
+        end
+        guardedCharacter,originalAttribute=nil,nil
+    end
+    local function guard()
+        local char=player.Character
+        if guardedCharacter and guardedCharacter~=char then releaseGuard() end
+        if char and char.Parent and not char:GetAttribute("CameraCutscene") then
+            guardedCharacter,originalAttribute=char,char:GetAttribute("CameraCutscene")
+            char:SetAttribute("CameraCutscene",true)
+        end
+    end
+    local function onTrack(model,track)
+        if not settings.skipBossCutscene or Players:GetPlayerFromCharacter(model) then return end
+        local name=scenes[animationId(track)]
+        if not name or active[track] then return end
+        active[track]={model=model,name=name,expires=os.clock()+45}
+        telemetry.bossSceneDetections=(telemetry.bossSceneDetections or 0)+1
+        telemetry.lastBossScene=name
+        guard()
+    end
+    function cutscenes.watch(model)
+        if watched[model] or Players:GetPlayerFromCharacter(model) then return end
+        local entry={connections={},animators={}}
+        watched[model]=entry
+        local function addAnimator(object)
+            if not object:IsA("Animator") or entry.animators[object] then return end
+            entry.animators[object]=true
+            table.insert(entry.connections,object.AnimationPlayed:Connect(function(track) onTrack(model,track) end))
+            for _,track in ipairs(object:GetPlayingAnimationTracks()) do onTrack(model,track) end
+        end
+        table.insert(entry.connections,model.DescendantAdded:Connect(addAnimator))
+        for _,object in ipairs(model:GetDescendants()) do addAnimator(object) end
+    end
+    function cutscenes.skipNow()
+        local camera=Workspace.CurrentCamera
+        if not camera or camera.CameraType~=Enum.CameraType.Scriptable then return false end
+        -- These camera tracks have native Stopped -> Trove cleanup callbacks.
+        -- Eso's custom camera is guarded before entry; its track is not stopped.
+        local subject=camera.CameraSubject
+        local rig=subject and subject:FindFirstAncestorOfClass("Model")
+        if not rig or rig.Parent~=Workspace or Players:GetPlayerFromCharacter(rig) or hasNPCSource(rig) then return false end
+        local controller=rig:FindFirstChildOfClass("AnimationController") or rig:FindFirstChildOfClass("Humanoid")
+        local animator=controller and controller:FindFirstChildOfClass("Animator")
+        if not animator then return false end
+        for _,track in ipairs(animator:GetPlayingAnimationTracks()) do
+            local name=cameras[animationId(track)]
+            if name and track.IsPlaying and track.Length>0 and not stopped[track] then
+                local ok=pcall(track.Stop,track,0)
+                if ok then
+                    stopped[track]=true
+                    telemetry.cutsceneStopRequests=(telemetry.cutsceneStopRequests or 0)+1
+                    telemetry.lastBossScene=name
+                    cutscenes.awaitingCamera=true
+                    return true
+                end
             end
         end
+        return false
     end
-    local desired = targetPosition - targetRoot.CFrame.LookVector * 5
-    if not usingBehind then
-        local offset = Vector3.new(root.Position.X - targetPosition.X, 0, root.Position.Z - targetPosition.Z)
-        local distance = rangedMode and math.max(5, powers.range() * 0.65) or 5
-        desired = targetPosition + (offset.Magnitude > 0.1 and offset.Unit or Vector3.zAxis) * distance
+    function cutscenes.isBossScene(model)
+        for track,entry in pairs(active) do
+            if entry.model==model and track.IsPlaying and os.clock()<entry.expires then return true end
+        end
+        return false
     end
-    local phase = "Farm · " .. currentTarget.Name
-    local canAttack = true
-    -- Rear teleport handles directional attacks without repeatedly flying away.
-    retreating = cooldownRetreat or (danger ~= nil and not usingBehind)
-    if retreating then
-        local anchor = usingBehind and targetPosition or rallyPoint
-        desired = Vector3.new(anchor.X, math.max(anchor.Y, targetPosition.Y) + preset.height, anchor.Z)
-        phase = danger and "Né chiêu · " .. danger.Name or "Trên cao · chờ cooldown"
-        canAttack = false
-        setAttack(false)
-    elseif gatherTarget and settings.gather then
-        local part = npcRoot(gatherTarget)
-        if part then desired = part.Position - part.CFrame.LookVector * 8 end
-        phase = "Dẫn quái · " .. gatherTarget.Name
-        canAttack = false
-        setAttack(false)
-    elseif settings.gather and nextGatherAt and now < nextGatherAt and (root.Position - rallyPoint).Magnitude > 12 then
-        desired = rallyPoint
-        phase = "Về điểm tập kết"
-        canAttack = false
-        setAttack(false)
-    end
-    if not casting then
-        if usingBehind and not retreating then
-            teleportBehind(currentTarget, targetRoot, now)
-        else
-            moveTo(desired, targetPosition, preset)
+    function cutscenes.step(now)
+        for model,entry in pairs(watched) do
+            if not model:IsDescendantOf(Workspace) or not candidates[model] then
+                for _,connection in ipairs(entry.connections) do connection:Disconnect() end
+                watched[model]=nil
+            end
+        end
+        if not settings.skipBossCutscene then releaseGuard();table.clear(active);return end
+        local any=false
+        for track,entry in pairs(active) do
+            if entry.model.Parent and track.IsPlaying and now<entry.expires then any=true
+            else active[track]=nil end
+        end
+        if any then guard() else releaseGuard() end
+        cutscenes.skipNow()
+        local camera=Workspace.CurrentCamera
+        if cutscenes.awaitingCamera and camera and camera.CameraType==Enum.CameraType.Custom then
+            telemetry.cutsceneCameraRestorations=(telemetry.cutsceneCameraRestorations or 0)+1
+            cutscenes.awaitingCamera=false
         end
     end
-    local range = rangedMode and powers.range() or (usingBehind and math.max(9, rearDistance(currentTarget, targetRoot) + 2) or 9)
-    local inRange = (root.Position - targetPosition).Magnitude <= range
-    if usingBehind then
-        local offset = Vector3.new(root.Position.X - targetPosition.X, 0, root.Position.Z - targetPosition.Z)
-        inRange = inRange and offset.Magnitude > 0.1 and offset.Unit:Dot(flatForward(targetRoot)) < -0.35
-        -- Let contact state catch up before choosing a ground/air attack variant.
-        if now - lastTeleportSucceededAt < 0.1 then canAttack = false end
+    function cutscenes.cleanup()
+        releaseGuard()
+        table.clear(active)
+        for model,entry in pairs(watched) do
+            for _,connection in ipairs(entry.connections) do connection:Disconnect() end
+            watched[model]=nil
+        end
     end
-    if canAttack then
-        local slot = settings.skills and chooseCombatSkill(ready, danger, now) or nil
-        if slot and not casting and inRange and (not rangedMode or (root.Position - targetPosition).Magnitude <= 9)
-            and now - lastSkillAt > 0.7 and now - lastSkillAttemptAt > 0.25 then
+    for model in pairs(candidates) do cutscenes.watch(model) end
+end
+
+-- Keep the body upright. Camera aiming is independent of body orientation.
+do
+    local lastModel,lastAngle,lastMode
+    local lastMove=-math.huge
+    local rearAngles={0,math.rad(25),math.rad(-25),math.rad(50),math.rad(-50),math.rad(70),math.rad(-70)}
+    function pursuit.reset()
+        lastModel,lastAngle,lastMode=nil,nil,nil;lastMove=-math.huge
+    end
+    function pursuit.isBoss(model)
+        return model:GetAttribute("NPCBossTitle")~=nil or model:GetAttribute("NPCBossPhase")~=nil
+    end
+    function pursuit.upright(position,forward)
+        forward=Vector3.new(forward.X,0,forward.Z)
+        if forward.Magnitude<0.05 then forward=Vector3.new(0,0,-1) end
+        return CFrame.lookAt(position,position+forward.Unit,Vector3.yAxis)
+    end
+    function pursuit.isThreat(model,position)
+        if not npcAlive(model) or model:GetAttribute("NPCStunned")==true then return false,false end
+        local part=npcRoot(model)
+        local action=tostring(model:GetAttribute("NPCActionAnimation") or ""):lower()
+        if not part or action=="" or ({idle=true,run=true,walk=true,block=true,stun=true,dead=true,death=true,spawn=true})[action]
+            or action:find("intro",1,true) or action:find("phase",1,true) or action:find("awaken",1,true) then return false,false end
+        local distance=(part.Position-position).Magnitude
+        if distance>32 then return false,false end
+        local radial=action:find("domain",1,true) or action:find("explos",1,true) or action:find("shockwave",1,true)
+            or action:find("meteor",1,true) or action:find("aura",1,true) or action:find("roar",1,true)
+        if radial then return true,true end
+        local toward=Vector3.new(position.X-part.Position.X,0,position.Z-part.Position.Z)
+        return toward.Magnitude<0.1 or flatForward(part):Dot(toward.Unit)>0.15,false
+    end
+    function pursuit.threat(now)
+        local nearest,nearestDistance,radial
+        for model in pairs(candidates) do
+            local threatens,isRadial=pursuit.isThreat(model,root.Position)
+            if threatens then
+                local d=(npcRoot(model).Position-root.Position).Magnitude
+                if not nearestDistance or d<nearestDistance then nearest,nearestDistance,radial=model,d,isRadial end
+            end
+        end
+        return nearest,radial==true
+    end
+    function pursuit.hoverFrame(model,part,evade)
+        prepareQueries(model)
+        local box=model:FindFirstChild("NPCHurtbox",true)
+        local top=part.Position.Y+3
+        if box and box:IsA("BasePart") then top=math.max(top,box.Position.Y+overhead.originalSize(box).Y*0.5) end
+        local head=model:FindFirstChild("Head",true)
+        if head and head:IsA("BasePart") then top=math.max(top,head.Position.Y+head.Size.Y*0.5) end
+        local standing,clearance=characterClearance()
+        local y=math.max(part.Position.Y+8,top+standing+0.9)
+        if evade then y=math.max(y,part.Position.Y+38) end
+        local position=Vector3.new(part.Position.X,y,part.Position.Z)
+        local frame=pursuit.upright(position,flatForward(part))
+        if #Workspace:GetPartBoundsInBox(frame,clearance,spaceParams)>0 then return nil end
+        return frame
+    end
+    function pursuit.rearFrame(model,part)
+        prepareQueries(model)
+        local forward=flatForward(part)
+        local box=model:FindFirstChild("NPCHurtbox",true)
+        local depth=box and box:IsA("BasePart") and overhead.originalSize(box).Z or part.Size.Z
+        local distance=math.clamp(depth*0.5+root.Size.Z*0.5+0.9,3.8,13)
+        local best,bestScore,bestAngle
+        for _,angle in ipairs(rearAngles) do
+            local rear=CFrame.Angles(0,angle,0):VectorToWorldSpace(-forward)
+            local point=part.Position+rear*distance
+            local frame=groundedFrame(point,-rear,10,64,part.Position.Y+4)
+            if not frame then
+                local _,clearance=characterClearance()
+                local air=pursuit.upright(point+Vector3.new(0,1.5,0),-rear)
+                if #Workspace:GetPartBoundsInBox(air,clearance,spaceParams)==0
+                    and not Workspace:Raycast(air.Position,part.Position-air.Position,groundParams) then frame=air end
+            end
+            if frame then
+                local score=-math.abs(angle)*3
+                if lastModel==model and lastAngle==angle then score+=4 end
+                if settings.dodge then
+                    for other in pairs(candidates) do
+                        if pursuit.isThreat(other,frame.Position) then score-=25 end
+                    end
+                end
+                if not bestScore or score>bestScore then best,bestScore,bestAngle=frame,score,angle end
+            end
+        end
+        if best then lastAngle=bestAngle end
+        return best
+    end
+    function pursuit.destination(model,part,danger,radial)
+        local mode=settings.followMode
+        if settings.dodge and radial then return pursuit.hoverFrame(model,part,true),"Né diện rộng" end
+        if mode=="Thẳng trên đầu" then return pursuit.hoverFrame(model,part,false),"Trên đầu" end
+        if mode=="Tự động né đòn" and not pursuit.isBoss(model) and not danger and not overhead.canBlock(model) then
+            local nearby=0
+            for other in pairs(candidates) do
+                local otherRoot=npcRoot(other)
+                if otherRoot and npcAlive(other) and (otherRoot.Position-part.Position).Magnitude<=10 then nearby+=1 end
+            end
+            if nearby>=3 then
+                local frame=pursuit.hoverFrame(model,part,false)
+                if frame then return frame,"Trên đầu" end
+            end
+        end
+        local rear=pursuit.rearFrame(model,part)
+        if rear then return rear,"Sau lưng" end
+        return pursuit.hoverFrame(model,part,false),"Trên đầu"
+    end
+    function pursuit.move(model,part,now,danger,radial)
+        local frame,mode=pursuit.destination(model,part,danger,radial)
+        if not frame then notice("follow","Đang tìm khoảng trống quanh mục tiêu");setAttack(false);return false end
+        notices.follow=nil
+        local errorDistance=(root.Position-frame.Position).Magnitude
+        if now-lastMove>=0.035 then
+            if positionAlign or orientationAlign then stopMotion() end
+            if savedAutoRotate==nil then savedAutoRotate=humanoid.AutoRotate end
+            humanoid.AutoRotate=false
+            moveRoot(frame)
+            lastMove=now
+            telemetry.followMoves=(telemetry.followMoves or 0)+1
+        end
+        lastModel,lastMode=model,mode
+        telemetry.followMode=mode;telemetry.followError=errorDistance
+        telemetry.followDestination={x=frame.Position.X,y=frame.Position.Y,z=frame.Position.Z}
+        telemetry.bodyUpright=math.abs(frame.UpVector.Y-1)<0.001
+        return mode~="Né diện rộng" and overhead.distance(model,root.Position)<=9
+    end
+end
+
+do
+    local pending,nextDecision=nil,0
+    local rotation=0
+    function smart.reset()
+        pending=nil;nextDecision=0
+        setAttack(false)
+    end
+    function smart.choose(ready,danger,now)
+        local best,bestScore
+        local hp=humanoid and humanoid.MaxHealth>0 and humanoid.Health/humanoid.MaxHealth or 1
+        local boss=currentTarget and pursuit.isBoss(currentTarget)
+        for _,slot in ipairs(ready) do
+            if (skillRetryAt[slot.name] or 0)>now then continue end
+            local data=slot.data or {}
+            local isCounter=data.IsCounter or (tonumber(data.CounterDuration) or 0)>0
+            local isHeal=data.IsHeal
+            if isCounter and not danger then continue end
+            if isHeal and hp>0.55 then continue end
+            local pve=data.PvE or {}
+            local radius=tonumber(pve.Radius or data.Radius) or 0
+            local range=tonumber(pve.Range or data.Range)
+            if range and range>0 and currentTarget and overhead.distance(currentTarget,root.Position)>range then continue end
+            local hits=1
+            if radius>0 then
+                hits=0
+                for model in pairs(candidates) do
+                    if npcAlive(model) and overhead.distance(model,root.Position)<=radius then hits+=1 end
+                end
+                hits=math.max(1,hits)
+            end
+            if data.IsDomain and not boss and hits<3 then continue end
+            local damage=tonumber(pve.Damage or data.Damage or data.RedRectangleDamage or data.DamagePerHit or data.DamagePerCut or data.FinisherDamage) or 4
+            local hold=tonumber(data.ChargeTime or data.HoldTime or data.MaxChargeTime) or 0.18
+            if not boss then hold=math.min(hold,0.45) end
+            if isCounter then hold=0.15 end
+            hold=math.clamp(hold,0.12,1.4)
+            local score=damage*math.min(hits,6)/math.max(0.4,hold+(tonumber(data.Endlag or data.NormalEndlag) or 0.45))
+            if isCounter then score+=60 end
+            if isHeal then score+=100*(1-hp) end
+            if data.IsDomain and boss then score+=12 end
+            score+=((slot.index-rotation-1)%10)*0.01
+            if not bestScore or score>bestScore then best,bestScore=slot,score;slot.hold=hold end
+        end
+        return best
+    end
+    function smart.step(now,inRange,danger)
+        if not settings.skills or not inRange or not currentTarget or cutscenes.isBossScene and cutscenes.isBossScene(currentTarget) then
+            pending=nil;return false
+        end
+        if activeSkill or nativeUI.skillBusy and nativeUI.skillBusy(now) then setAttack(false);return true end
+        if pending then
             setAttack(false)
-            -- Own movement constraints must release before skill-owned movers start.
+            if now-pending.at>0.9 then
+                pending=nil;nextDecision=now+0.65;return false
+            end
+            if now-pending.at<0.09 or isCasting() then return true end
+            local ready=skillAvailability()
+            local slot
+            for _,candidate in ipairs(ready) do
+                if candidate.index==pending.slot.index and candidate.name==pending.slot.name then slot=candidate;break end
+            end
+            if not slot then pending=nil;nextDecision=now+0.4;return false end
+            slot.hold=pending.slot.hold
+            pending=nil
             stopMotion()
-            local camera = Workspace.CurrentCamera
-            if camera and (targetPosition - camera.CFrame.Position).Magnitude > 0.1 then
-                camera.CFrame = CFrame.lookAt(camera.CFrame.Position, targetPosition)
+            local targetRoot=npcRoot(currentTarget)
+            local camera=Workspace.CurrentCamera
+            if targetRoot and camera and (targetRoot.Position-camera.CFrame.Position).Magnitude>0.1 then
+                camera.CFrame=CFrame.lookAt(camera.CFrame.Position,targetRoot.Position)
             end
-            lastSkillAttemptAt = now
-            local activated = modules.Ability:ActivateAbility(slot.name)
-            if activated then
-                local holdTime = tonumber(slot.data.ChargeTime or slot.data.HoldTime) or 0.4
-                activeSkill = { name = slot.name, releaseAt = now + math.clamp(holdTime, 0.2, 3) }
-                lastSkillAt = now
-                skillRetryAt[slot.name] = nil
-            else
-                skillRetryAt[slot.name] = now + 1.2
+            local ok,accepted=guarded("skill",function()
+                if slot.data.UIKey then return nativeUI.activateSkill(slot,now) end
+                return modules.Ability:ActivateAbility(slot.name)
+            end)
+            nextDecision=now+0.45
+            if ok and accepted then
+                rotation=slot.index
+                local duration=math.clamp((slot.hold or 0.18)+(tonumber(slot.data.Endlag or slot.data.NormalEndlag) or 0.5)+0.25,0.55,3)
+                activeSkill={name=slot.name,uiKey=slot.data.UIKey~=nil,releaseAt=now+duration}
+                telemetry.lastSkillRequested=slot.name
+                if not slot.data.UIKey then telemetry.skills+=1 end
+                skillRetryAt[slot.name]=now+2
+                notices.skill=nil
+                return true
             end
-        else
-            if rangedMode then
-                setAttack(false)
-                if settings.attack and inRange and not casting then powers.strike(targetPosition - root.Position) end
-            else setAttack(settings.attack and inRange and not casting) end
+            skillRetryAt[slot.name]=now+1.5
+            return false
         end
-    else
+        if now<nextDecision then return false end
+        local ready=skillAvailability(true)
+        local slot=smart.choose(ready,danger,now)
+        if not slot then nextDecision=now+0.25;return false end
         setAttack(false)
+        pending={slot=slot,at=now}
+        return true
     end
-    statusText = string.format("%s%s · %d NPC · Lv %d", rangedMode and "M1 xa · " or "", phase, count, settings.level)
+    function smart.recover(now)
+        pending=nil
+        if not settings.skills or activeSkill or isCasting() or now<nextDecision then return end
+        for _,slot in ipairs(skillAvailability()) do
+            if slot.data and slot.data.IsHeal then
+                slot.hold=0.18
+                local ok,accepted=guarded("skill",function()
+                    if slot.data.UIKey then return nativeUI.activateSkill(slot,now) end
+                    return modules.Ability:ActivateAbility(slot.name)
+                end)
+                nextDecision=now+1
+                if ok and accepted then
+                    activeSkill={name=slot.name,uiKey=slot.data.UIKey~=nil,releaseAt=now+0.8}
+                    telemetry.lastSkillRequested=slot.name
+                end
+                return
+            end
+        end
+        nextDecision=now+0.5
+    end
+    function smart.status()
+        if not settings.skills then return "Chỉ dùng M1" end
+        if activeSkill then return "Đang dùng "..activeSkill.name end
+        if pending then return "Chuẩn bị "..pending.slot.name end
+        return telemetry.lastSkillAcknowledged and ("Đã nhận: "..telemetry.lastSkillAcknowledged) or "Tự chọn theo hotbar và cooldown"
+    end
+end
+
+do
+    local stateFile="SonicPVE.autoload.enabled"
+    local sourceFile="SonicPVE.autoload.lua"
+    function persist.disable()
+        if type(writefile)=="function" then pcall(writefile,stateFile,"off") end
+    end
+    function persist.arm()
+        local queue=queue_on_teleport or queueonteleport
+        if type(queue)~="function" and type(syn)=="table" then queue=syn.queue_on_teleport end
+        if type(queue)~="function" and type(fluxus)=="table" then queue=fluxus.queue_on_teleport end
+        persist.available=false
+        if type(queue)~="function" or type(readfile)~="function" or type(writefile)~="function" then return end
+        local ok,source=pcall(readfile,sourceFile)
+        if not ok or type(source)~="string" or not source:find("SonicPVE-Consolidated-v7",1,true) then return end
+        if not pcall(writefile,stateFile,"on") then return end
+        local environment=type(getgenv)=="function" and getgenv() or _G
+        if environment.__SonicPVEQueuedJob==game.JobId then persist.available=true;return end
+        local registered=pcall(queue,[=[
+            task.spawn(function()
+                if not game:IsLoaded() then game.Loaded:Wait() end
+                local env=type(getgenv)=="function" and getgenv() or _G
+                if env.__SonicPVEAutoloadJob==game.JobId then return end
+                local ok,enabled=pcall(readfile,"SonicPVE.autoload.enabled")
+                if not ok or enabled~="on" then return end
+                local loaded,source=pcall(readfile,"SonicPVE.autoload.lua")
+                if not loaded or type(source)~="string" then return end
+                local chunk=loadstring(source,"SonicPVE")
+                if not chunk then return end
+                env.__SonicPVEAutoloadJob=game.JobId
+                local ran=pcall(chunk)
+                if not ran then env.__SonicPVEAutoloadJob=nil end
+            end)
+        ]=])
+        if registered then environment.__SonicPVEQueuedJob=game.JobId;persist.available=true end
+    end
+end
+
+local controllerAutomationStep = automation.step
+automation.step = function(now)
+    controllerAutomationStep(now)
+    nativeUI.observeSkills(now)
+    local store = modules.Run and modules.Run.Store
+    if not store or type(store.GetState) ~= "function" then nativeUI.roundStep(now) end
+end
+
+-- Repeat normal input; the server still owns stun and attack cooldown.
+local nextM1Press, nextM1Release=0,0
+local function continuousAttack(enabled,now)
+    if not enabled or not settings.continuousM1 then
+        setAttack(enabled);nextM1Press,nextM1Release=0,0;return
+    end
+    if heldAttack then
+        if now>=nextM1Release then setAttack(false);nextM1Press=now+0.04 end
+    elseif now>=nextM1Press then
+        setAttack(true);nextM1Release=now+0.18
+    end
+end
+local function combatStep(now)
+    if telemetry.step then telemetry.step() end
+    if activeSkill and now>=activeSkill.releaseAt then releaseSkill() end
+    if not characterReady() then
+        setAttack(false);releaseSkill();stopMotion();resetRecovery();smart.reset();pursuit.reset()
+        statusText="Đang chờ nhân vật";return
+    end
+    if UserInputService:GetFocusedTextBox() then
+        setAttack(false);stopMotion();smart.reset();statusText="Tạm dừng khi nhập văn bản";return
+    end
+    if settings.fly or now<powers.pauseUntil then
+        setAttack(false);releaseSkill();stopMotion();smart.reset();resetRecovery()
+        statusText=settings.fly and "Bay thủ công · Alt+F để trở lại farm" or "Tạm nhường điều khiển";return
+    end
+    if not settings.enabled or automation.paused then
+        setAttack(false);releaseSkill();stopMotion();resetRecovery();smart.reset()
+        statusText=automation.paused or "Farm đang tắt";return
+    end
+    powers.syncFarm(false)
+    if not settings.protectHP and recovering then resetRecovery();stopMotion() end
+    if settings.protectHP and recoveryStep(now) then smart.recover(now);return end
+    local oldTarget=currentTarget
+    local count
+    currentTarget,count=selectTarget(FARM,now)
+    if oldTarget~=currentTarget then setAttack(false);smart.reset();pursuit.reset() end
+    if not currentTarget then
+        setAttack(false);stopMotion();statusText="Đang chờ mobs / boss";return
+    end
+    local targetRoot=npcRoot(currentTarget)
+    if not targetRoot then return end
+    local danger,radial=pursuit.threat(now)
+    local busy=activeSkill~=nil or nativeUI.skillBusy and nativeUI.skillBusy(now)
+    local inRange=overhead.distance(currentTarget,root.Position)<=9
+    if not busy then
+        inRange=pursuit.move(currentTarget,targetRoot,now,danger,radial)
+        danger=pursuit.threat(now)
+    end
+    if cutscenes.isBossScene and cutscenes.isBossScene(currentTarget) then
+        setAttack(false);smart.reset();statusText="Chờ boss kết thúc mở màn / chuyển phase";return
+    end
+    if busy then setAttack(false)
+    elseif smart.step(now,inRange,danger) then setAttack(false)
+    else continuousAttack(inRange,now) end
+    statusText=string.format("%s · %s · %d mục tiêu",telemetry.followMode or "Đang bám",currentTarget.Name,count or 0)
+end
+
+-- Read-only observations. Other players can also damage the tracked NPC;
+-- observed HP loss is not attributed to our own requests.
+function telemetry.step()
+    if not settings.enabled or not currentTarget then
+        telemetry.tracked, telemetry.lastHP = nil, nil
+        return
+    end
+    local hp = npcHealth(currentTarget)
+    if type(hp) ~= "number" or hp ~= hp then return end
+    if telemetry.tracked == currentTarget and telemetry.lastHP and hp < telemetry.lastHP then
+        telemetry.observedHPDecrease += telemetry.lastHP - math.max(0, hp)
+        if hp <= 0 and telemetry.lastHP > 0 then telemetry.observedDeaths += 1 end
+    end
+    telemetry.tracked, telemetry.lastHP = currentTarget, math.max(0, hp)
+end
+function telemetry.report()
+    local adapters = {}
+    for name in pairs(dependencies) do
+        adapters[name] = { loaded = modules[name] ~= nil, error = loadErrors[name], source = adapterSources[name] }
+    end
+    local errors = {}
+    for key, message in pairs(notices) do errors[key] = tostring(message) end
+    local target
+    if currentTarget then
+        local part = npcRoot(currentTarget)
+        target = { name = currentTarget.Name, agent = currentTarget:GetAttribute("NPCAgent"),
+            hp = npcHealth(currentTarget), maxHP = currentTarget:GetAttribute("NPCMaxHealth"),
+            distance = root and part and (part.Position - root.Position).Magnitude or nil }
+    end
+    return { version = "SonicPVE-Consolidated-v7", placeId = game.PlaceId, inputProvider = telemetry.inputProvider,
+        skillKeyRequests = telemetry.skillKeyRequests or 0, uiCardRequests = telemetry.uiCardRequests or 0,
+        uiReplayRequests = telemetry.uiReplayRequests or 0, inputPoint = telemetry.inputPoint,
+        uiReplayTransitions = telemetry.uiReplayTransitions or 0, uiReplayOutcome = telemetry.uiReplayOutcome,
+        skillUICooldownAcknowledgements = telemetry.skillUICooldownAcknowledgements or 0,
+        lastSkillAcknowledged = telemetry.lastSkillAcknowledged, lastCardRequested = telemetry.lastCardRequested,
+        uiObservation = nativeUI.observation,
+        sampleAt = Workspace:GetServerTimeNow(), characterHP = humanoid and humanoid.Health,
+        followMode=settings.followMode,followActual=telemetry.followMode,followMoves=telemetry.followMoves or 0,
+        followError=telemetry.followError,followDestination=telemetry.followDestination,bodyUpright=telemetry.bodyUpright,
+        skillCharacter=nativeUI.characterName,hotbarSignature=nativeUI.hotbarSignature,
+        lastSkillRequested=telemetry.lastSkillRequested,persistAvailable=persist.available==true,
+        bodyUp=root and {x=root.CFrame.UpVector.X,y=root.CFrame.UpVector.Y,z=root.CFrame.UpVector.Z},
+        targetType=settings.targetType,smartSkills=settings.skills,
+        playerPosition = root and {x=root.Position.X,y=root.Position.Y,z=root.Position.Z},
+        hoverError = telemetry.hoverError, hoverRepositions = telemetry.hoverRepositions or 0,
+        hoverEnabled = settings.hoverFarm, hoverHeight = settings.hoverHeight,
+        hoverTargets = telemetry.hoverTargets, hoverRear = telemetry.hoverRear, hoverDestination = telemetry.hoverDestination,
+        expandedHitboxes = telemetry.expandedHitboxes or 0, hitboxScale = settings.hitboxScale,
+        hitboxAcceptance = "Client size changed; additional server damage is not verified",
+        continuousM1 = settings.continuousM1, skipBossCutscene = settings.skipBossCutscene,
+        bossSceneDetections = telemetry.bossSceneDetections or 0, cutsceneStopRequests = telemetry.cutsceneStopRequests or 0,
+        cutsceneCameraRestorations = telemetry.cutsceneCameraRestorations or 0, lastBossScene = telemetry.lastBossScene,
+        characterReady = characterReady(), enabled = settings.enabled, mode = settings.combatMode,
+        attackPressRequests = telemetry.presses, attackReleaseRequests = telemetry.releases,
+        skillActivations = telemetry.skills, observedNPCHPDecrease = telemetry.observedHPDecrease,
+        observedNPCDeaths = telemetry.observedDeaths,
+        attribution = "HP changes are observed only; they can include damage from other players.",
+        status = statusText, card = automation.cardStatus, round = automation.status,
+        adapters = adapters, notices = errors, target = target }
+end
+function telemetry.export()
+    local ok, json = pcall(function()
+        return game:GetService("HttpService"):JSONEncode(telemetry.report())
+    end)
+    if not ok then notice("powers", "Không tạo được báo cáo: " .. tostring(json)); return nil end
+    local saved = type(writefile) == "function" and pcall(writefile, "SonicPVE-report.json", json)
+    local copied = type(setclipboard) == "function" and pcall(setclipboard, json)
+    print("[SonicPVE report] " .. json)
+    notice("powers", saved and "Đã lưu SonicPVE-report.json" or
+        (copied and "Đã sao chép báo cáo" or "Đã in báo cáo trong console"))
+    return json
 end
 
 local function cleanup()
     if not alive then return end
     alive = false
+    if cutscenes.cleanup then cutscenes.cleanup() end
+    if overhead.restoreHitboxes then overhead.restoreHitboxes() end
     if powers.cleanup then powers.cleanup() end
+    if nativeUI.cleanup then nativeUI.cleanup() end
+    automation.cleanup()
+    ui.destroy()
     setAttack(false)
     releaseSkill()
     stopMotion()
     resetRecovery()
     disconnectHealth()
     for _, connection in ipairs(connections) do connection:Disconnect() end
-    if cameraConnection then cameraConnection:Disconnect() end
     for _, worker in ipairs(workers) do pcall(task.cancel, worker) end
     table.clear(candidates)
     gui:Destroy()
 end
-connect(close.Activated, cleanup)
 connect(stopEvent.Event, cleanup)
 connect(gui.Destroying, cleanup)
-connect(script.Destroying, cleanup)
+if typeof(script) == "Instance" then connect(script.Destroying, cleanup) end
 connect(RunService.RenderStepped, function()
-    if not alive then return end
+    if not alive or not ui.ready then return end
     local ok = guarded("flight", function() powers.flightStep(os.clock()) end)
     if not ok then
         settings.fly = false
@@ -1483,17 +2504,27 @@ end)
 
 local accumulated = 0
 local slowAccumulated = 0
-local previousStatus = ""
+local nextAdapterRetry = os.clock() + 5
 connect(RunService.Heartbeat, function(delta)
     accumulated += delta
     slowAccumulated += delta
+    if ui.window and ui.window.unloaded then cleanup(); return end
+    if not ui.ready then return end
     local now = os.clock()
+    if now >= nextAdapterRetry then
+        nextAdapterRetry = now + 5
+        guarded("adapters", retryDependencies)
+    end
+    guarded("cutscene", function() cutscenes.step(now) end)
+    guarded("hitbox", function() overhead.hitboxStep(now) end)
+    guarded("automation", function() automation.step(now) end)
     guarded("powers", function() powers.step(now) end)
-    if accumulated >= PRESETS[settings.level].interval then
+    if accumulated >= FARM.interval then
         accumulated = 0
         local ok = guarded("combat", function() combatStep(now) end)
         if not ok then
             settings.enabled = false
+            powers.stopFarm()
             setAttack(false)
             releaseSkill()
             stopMotion()
@@ -1502,26 +2533,22 @@ connect(RunService.Heartbeat, function(delta)
             warn("[SonicPVE] " .. tostring(notices.combat))
         end
     end
-    if slowAccumulated < 0.5 then return end
+    if slowAccumulated < 0.25 then return end
     slowAccumulated = 0
-    local failed = 0
-    for _ in pairs(loadErrors) do failed += 1 end
-    local message = statusText
-    message ..= "\n" .. powers.mode()
-    if humanoid and humanoid.MaxHealth > 0 then
-        message ..= string.format("\nHP %.0f%% · %.0f / %.0f", humanoid.Health / humanoid.MaxHealth * 100,
-            humanoid.Health, humanoid.MaxHealth)
-    end
-    if failed > 0 then message ..= "\n" .. failed .. " module lỗi hoặc thiếu phụ thuộc" end
-    local noticeKeys = { "recovery", "flight", "powers", "teleport", "combat", "attack", "state", "skill", "rally" }
-    for _, key in ipairs(noticeKeys) do
-        if notices[key] then
-            message ..= "\n" .. notices[key]
-            break
-        end
-    end
-    if message ~= previousStatus then
-        status.Text = message
-        previousStatus = message
+    guarded("telemetry", telemetry.step)
+    guarded("ui", ui.update)
+    if type(writefile) == "function" and now >= (telemetry.nextSave or 0) then
+        telemetry.nextSave = now + 2
+        pcall(function()
+            writefile("SonicPVE-report.json", game:GetService("HttpService"):JSONEncode(telemetry.report()))
+        end)
     end
 end)
+guarded("persist",persist.arm)
+ui.start()
+]========]
+if type(writefile)=="function" then pcall(writefile,"SonicPVE.autoload.lua",source) end
+assert(type(loadstring)=="function","SonicPVE requires the client environment used for this game")
+local run,message=loadstring(source,"SonicPVE")
+assert(run,message)
+run()
