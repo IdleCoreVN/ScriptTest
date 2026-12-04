@@ -1,4 +1,4 @@
--- SONIC PVE: one file. Rayfield UI, native M1/skills, mobs/bosses, cutscene and replay.
+-- SONIC PVE: single file, native M1, touch/PC inputs and visible-button Replay.
 local source=[========[
 --!nonstrict
 -- Luau / LocalScript / StarterPlayer > StarterPlayerScripts
@@ -58,17 +58,17 @@ local function powerHotkey(key)
 end
 local settings={
     enabled=game.PlaceId==124311609019171,
-    combatMode="M1 + skill gốc",targetMode="Boss trước",targetType="Tất cả",followMode="Bám sau lưng",
+    combatMode="M1 + skill gốc",targetMode="Boss trước",targetType="Tất cả",followMode="Tự động né đòn",
     farmRange=350,gather=false,skills=true,continuousM1=true,dodge=true,
     hoverFarm=false,hoverHeight=8,expandHitbox=false,hitboxScale=1,
-    skipBossCutscene=true,protectHP=true,behind=true,fly=false,flySpeed=120,
+    skipBossCutscene=true,freeCamera=true,protectHP=true,behind=true,fly=false,flySpeed=120,
     autoCards=true,preferGems=true,autoReplay=true,
 }
 
 local telemetry = { presses = 0, releases = 0, skills = 0, observedHPDecrease = 0,
     observedDeaths = 0, tracked = nil, lastHP = nil }
 local nativeUI = {}
-local pursuit,smart,persist={},{},{}
+local pursuit,smart,persist,clientInput,cameraGuard={},{},{},{},{}
 local overhead, cutscenes = {}, {}
 local powers = { pauseUntil = 0 }
 local automation = { paused = false }
@@ -199,8 +199,8 @@ function ui.update()
     end
     ui.setText("roundStatus",automation.status or "Đang chờ vòng chơi")
     ui.setText("cardStatus",automation.cardStatus or "Chưa có lượt chọn card")
-    local status="RightCtrl: ẩn/hiện · Replay qua server: "..(persist.available and "tự tiếp tục" or "tùy executor")
-    for _,key in ipairs({"combat","follow","skill","cutscene","automation","ui"}) do
+    local status="RightCtrl / nút SONIC: menu · Sau đổi server: "..(persist.available and "tự tiếp tục" or "tùy executor")
+    for _,key in ipairs({"attack","camera","combat","follow","skill","cutscene","automation","ui"}) do
         if notices[key] then status..="\n"..tostring(notices[key]);break end
     end
     ui.setText("diagnostic",status)
@@ -239,14 +239,16 @@ local function initializeUI()
     end
     local farm=window:CreateTab({name="Farm",icon=93364949241311})
     toggle(farm,"enabled","Tự farm mobs & boss","M1 bình thường kết hợp skill và né đòn.",function(enabled)
-        if not enabled and powers.stopFarm then powers.stopFarm();stopMotion() end
+        if enabled then clientInput.reset()
+        elseif powers.stopFarm then powers.stopFarm();stopMotion();cameraGuard.release() end
     end)
     select(farm,"targetType","Mục tiêu",{"Tất cả","Chỉ mobs","Chỉ boss"})
     select(farm,"followMode","Kiểu di chuyển",{"Bám sau lưng","Thẳng trên đầu","Tự động né đòn"})
     toggle(farm,"skills","Tự dùng skill thông minh","Đọc hotbar hiện tại; ưu tiên AoE, sát thương và cooldown.",function()
         if smart.reset then smart.reset() end
     end)
-    toggle(farm,"dodge","Né đòn chủ động","Chọn góc ít bị đánh; rút ra khi nhận diện chiêu diện rộng.")
+    toggle(farm,"dodge","Né đòn chủ động","Tự lên trên đầu khi có đòn đe dọa; rút cao khi gặp chiêu diện rộng.")
+    toggle(farm,"freeCamera","Tự thoát khóa camera","Giữ camera tự do khi farm, kể cả điều khiển cảm ứng Android.")
     toggle(farm,"protectHP","Tự nghỉ hồi HP","Rút khi dưới 35%, quay lại khi đạt 65% HP.")
     ui.farmStatus=farm:CreateText({name="Hoạt động",text="Đang kết nối..."})
     ui.targetStatus=farm:CreateText({name="Mục tiêu",text="Đang tìm quái"})
@@ -256,7 +258,7 @@ local function initializeUI()
     local extra=window:CreateTab({name="Tự động & tiện ích",icon="repeat"})
     toggle(extra,"autoCards","Tự chọn card","Chọn card từ lượt hiện tại; không mua reroll.")
     toggle(extra,"preferGems","Ưu tiên card tăng thưởng gem","Không có card gem thì ưu tiên tăng tốc dọn quái.")
-    toggle(extra,"autoReplay","Replay khi thắng hoặc thua","Tự bỏ phiếu Replay; tôn trọng phiếu về sảnh do bạn chọn.")
+    toggle(extra,"autoReplay","Replay khi thắng hoặc thua","Chỉ bấm nút Replay trên bảng kết quả gốc; tôn trọng lựa chọn về sảnh.")
     toggle(extra,"skipBossCutscene","Bỏ qua camera cutscene boss","Chặn camera mở màn/chuyển phase khi nhận diện được.")
     toggle(extra,"fly","Bay thủ công · Alt+F","Tạm dừng farm khi tự điều khiển bay.",function(value)
         if powers.setFlight then powers.setFlight(value) end
@@ -308,6 +310,7 @@ local function findPath(path)
     return current
 end
 local dependencies = {
+    Character = "Client.Features.Character.CharacterController",
     Inputs = "Shared.Network.Inputs",
     Ability = "Client.Features.Ability.AbilityController",
     Weapon = "Client.Features.Weapon.WeaponController",
@@ -323,10 +326,12 @@ local dependencies = {
 local adapterSources = {}
 local cacheScan = { running = false, nextAt = 0 }
 local controllerNames = {
+    CharacterController = "Character",
     AbilityController = "Ability", WeaponController = "Weapon", HotbarController = "Hotbar",
     CooldownController = "Cooldown", StateController = "State", RunController = "Run",
 }
 local requiredMethods = {
+    Character = { "SetupCharacterReferences", "CharacterAdded" },
     Ability = { "GetAbilityData", "ActivateAbility", "ReleaseAbility" },
     Weapon = { "CanPlayerAttack", "UpdateWeapon" },
     Hotbar = { "ActivateSlot", "SetKeybinds" },
@@ -367,7 +372,7 @@ end
 local function refreshLoadedAdapters()
     local now = os.clock()
     if type(getgc) ~= "function" or cacheScan.disabled or cacheScan.running or now < cacheScan.nextAt then return end
-    local needed = false
+    local needed = not modules.Character or not clientInput.hasNativeAction
     for _, name in ipairs({ "Inputs", "Ability", "Hotbar", "Cooldown", "State", "Run", "PVERun", "AugmentData" }) do
         if not modules[name] then needed = true; break end
     end
@@ -380,6 +385,7 @@ local function refreshLoadedAdapters()
             for index, value in ipairs(values) do
                 if not alive then break end
                 if type(value) == "table" then tableCount += 1 end
+                if clientInput.observeLoaded then clientInput.observeLoaded(value) end
                 local matched, name = pcall(matchLoadedAdapter, value)
                 if matched and name and not modules[name] then
                     modules[name], loadErrors[name], adapterSources[name] = value, nil, "loaded-cache"
@@ -459,59 +465,218 @@ local function releaseSkill()
     end
     activeSkill = nil
 end
--- The live Xeno test verified VirtualInputManager. It lets the original input
--- handler run even when requiring the game's packet modules fails.
-local inputRoute = { release = nil, name = nil }
-local function setAttack(enabled)
-    if heldAttack == enabled then return end
-    if enabled and UserInputService:GetFocusedTextBox() then return end
-    local ok, failure
-    if not enabled then
-        if inputRoute.release then ok, failure = pcall(inputRoute.release)
-        else ok = true end
-        if ok then inputRoute.release = nil end
-    else
-        local camera = Workspace.CurrentCamera
-        local serviceOK, virtual = pcall(game.GetService, game, "VirtualInputManager")
-        if serviceOK and camera then
-            local view = camera.ViewportSize
-            local x, y = math.floor(view.X * 0.85), math.floor(view.Y * 0.55)
-            if nativeUI.inputPoint then x,y = nativeUI.inputPoint(camera) end
-            local function send(down)
-                assert(x and y, "Không có vùng input trống ngoài menu") virtual:SendMouseButtonEvent(x, y, 0, down, game, 0) end
-            ok, failure = pcall(send, true)
-            if ok then
-                inputRoute.name = "VirtualInputManager"
-                inputRoute.release = function() send(false) end
-            end
+-- Prefer the game's already-bound action on touch devices. Pointer backends
+-- are capability-tested; a successful send is not a damage acknowledgement.
+do
+    local actions={}
+    local virtualInput,nextVirtualProbe
+    local pointerChoice=1
+    local progressAt,burstAt,firstPressAt=0,0,nil
+    local lastTarget,lastHP,lastAttackState,lastFeedbackAt
+    local activeInputTime=0
+    local retryAfter={}
+    function clientInput.observeLoaded(value)
+        if type(value)~="table" then return end
+        local action=rawget(value,"Action")
+        if (action=="LightAttack" or action=="MouseLock" or action=="CharacterLock")
+            and rawget(value,"Keybind")==action and type(rawget(value,"Handler"))=="function" then
+            actions[action]=value
+            if action=="LightAttack" then clientInput.hasNativeAction=true end
         end
-        if not ok then
-            local packet = modules.Inputs and modules.Inputs.Attack
-            if packet and type(packet.send) == "function" then
-                ok, failure = pcall(function()
-                    packet.send({ enable = true,
-                        air = humanoid and os.clock() - lastTeleportSucceededAt > 0.15
-                            and humanoid.FloorMaterial == Enum.Material.Air or nil })
-                end)
+    end
+    local function dispatch(binding,name,down)
+        if not binding then return false end
+        local input={UserInputType=Enum.UserInputType.MouseButton1,KeyCode=Enum.KeyCode.ButtonR2,
+            UserInputState=down and Enum.UserInputState.Begin or Enum.UserInputState.End,
+            Position=Vector3.zero,Delta=Vector3.zero}
+        local ok=pcall(binding.Handler,name,input.UserInputState,input)
+        if not ok and down then
+            -- A callback can fail after issuing its begin request.
+            input.UserInputState=Enum.UserInputState.End
+            pcall(binding.Handler,name,input.UserInputState,input)
+        end
+        -- Native input callbacks may intentionally return nothing. Their
+        -- return value is never an acknowledgement of damage or an attack.
+        return ok
+    end
+    function clientInput.action(name,down) return dispatch(actions[name],name,down) end
+    local function modernInput()
+        if virtualInput then return virtualInput end
+        local now=os.clock()
+        if nextVirtualProbe and now<nextVirtualProbe then return nil end
+        nextVirtualProbe=now+10
+        local ok,value=pcall(function() return UserInputService:CreateVirtualInput() end)
+        if ok then virtualInput=value end
+        return virtualInput
+    end
+    local function pointerRoute(index,x,y)
+        if index==1 then
+            local value=modernInput()
+            if not value then return nil end
+            return function(down)
+                value:SendMousePosition(Vector2.new(x,y))
+                value:SendMouseButton(Vector2.new(x,y),Enum.UserInputType.MouseButton1,down,0)
+            end,"VirtualInput"
+        elseif index==2 then
+            local ok,value=pcall(game.GetService,game,"VirtualInputManager")
+            if not ok or not value then return nil end
+            return function(down)
+                -- Move first: some Android runtimes ignore the first button
+                -- event until their virtual pointer has a viewport position.
+                pcall(value.SendMouseMoveEvent,value,x,y,game)
+                value:SendMouseButtonEvent(x,y,0,down,game,0)
+            end,"VirtualInputManager"
+        elseif index==3 then
+            local ok,value=pcall(game.GetService,game,"VirtualUser")
+            if not ok or not value then return nil end
+            return function(down)
+                value:CaptureController()
+                local camera=Workspace.CurrentCamera
+                assert(camera,"Camera unavailable")
+                if down then value:Button1Down(Vector2.new(x,y),camera.CFrame)
+                else value:Button1Up(Vector2.new(x,y),camera.CFrame) end
+            end,"VirtualUser"
+        elseif index==4 and type(mouse1press)=="function" and type(mouse1release)=="function"
+            and type(mousemoveabs)=="function" then
+            return function(down)
+                mousemoveabs(x,y)
+                if down then mouse1press() else mouse1release() end
+            end,"ExecutorMouse"
+        end
+    end
+    function clientInput.pointer(x,y,combat)
+        if not x or not y then return false,nil,"No free input point" end
+        for offset=0,3 do
+            local index=((combat and pointerChoice or 1)+offset-1)%4+1
+            local send,name=pointerRoute(index,x,y)
+            if send then
+                local ok,err=pcall(send,true)
                 if ok then
-                    inputRoute.name = "Inputs"
-                    inputRoute.release = function() packet.send({ enable = false }) end
+                    if combat then pointerChoice=index end
+                    return true,function() send(false) end,name
                 end
+                telemetry.lastInputError=tostring(err):sub(1,160)
             end
         end
+        return false,nil,"No usable pointer backend"
+    end
+    function clientInput.key(key)
+        local modern=modernInput()
+        if modern then
+            local ok=pcall(function() modern:SendKey(true,key,false) end)
+            if ok then return true,function() modern:SendKey(false,key,false) end end
+        end
+        local ok,vim=pcall(game.GetService,game,"VirtualInputManager")
+        if ok and vim then
+            local sent=pcall(function() vim:SendKeyEvent(true,key,false,game) end)
+            if sent then return true,function() vim:SendKeyEvent(false,key,false,game) end end
+        end
+        return false
+    end
+    function clientInput.reset()
+        firstPressAt=nil;burstAt=0;progressAt=os.clock()
+        lastFeedbackAt=nil;activeInputTime=0
+        lastTarget,lastHP,lastAttackState=nil,nil,nil
+        table.clear(retryAfter)
+        telemetry.m1Started=false
+    end
+    function clientInput.m1Warmup(now)
+        -- Give M1 an initial window before the skill queue can take over.
+        return not firstPressAt or now-firstPressAt<0.45
+    end
+    function clientInput.feedback(now,enabled)
+        local elapsed=lastFeedbackAt and math.clamp(now-lastFeedbackAt,0,0.12) or 0
+        lastFeedbackAt=now
+        local hp=currentTarget and npcHealth(currentTarget)
+        local attacking=modules.State and type(modules.State.GetState)=="function"
+            and modules.State:GetState("atk") or nil
+        if currentTarget~=lastTarget then
+            lastTarget,lastHP=currentTarget,hp;progressAt=now;burstAt=now;activeInputTime=0
+        elseif hp and lastHP and hp<lastHP then
+            progressAt=now;activeInputTime=0;telemetry.inputFeedback="Observed NPC HP decrease"
+        end
+        if attacking and attacking~=lastAttackState then progressAt=now;activeInputTime=0;telemetry.inputFeedback="Local attack state" end
+        lastHP,lastAttackState=hp,attacking
+        if not enabled then burstAt=now;progressAt=now;activeInputTime=0;return end
+        activeInputTime+=elapsed
+        if activeInputTime>2.4 then
+            -- A void return from a virtual input API alone proves no action.
+            -- Change only after the current press has been released.
+            local route=telemetry.inputProvider
+            if route then retryAfter[route]=now+6 end
+            pointerChoice=pointerChoice%4+1
+            progressAt=now
+            activeInputTime=0
+            telemetry.inputRetries=(telemetry.inputRetries or 0)+1
+        end
+    end
+    function clientInput.attack(now)
+        if UserInputService:GetFocusedTextBox() then return false,nil,"Typing" end
+        local controller=modules.Character
+        local ready=not controller or controller.Character==character and controller.Humanoid==humanoid
+        local binding=actions.LightAttack
+        if ready and now>=(retryAfter.NativeAction or 0) and dispatch(binding,"LightAttack",true) then
+            return true,function() assert(dispatch(binding,"LightAttack",false),"Native attack release failed") end,"NativeAction"
+        end
+        if ready and now>=(retryAfter.NativeContext or 0) then
+            local attempted=false
+            local ok=pcall(function()
+                if next(ContextActionService:GetBoundActionInfo("LightAttack"))==nil then return nil end
+                attempted=true
+                ContextActionService:CallFunction("LightAttack",Enum.UserInputState.Begin,nil)
+            end)
+            if ok and attempted then
+                return true,function() ContextActionService:CallFunction("LightAttack",Enum.UserInputState.End,nil) end,"NativeContext"
+            end
+            if attempted then pcall(function() ContextActionService:CallFunction("LightAttack",Enum.UserInputState.End,nil) end) end
+        end
+        local packet=modules.Inputs and modules.Inputs.Attack
+        if packet and type(packet.send)=="function" and now>=(retryAfter.Inputs or 0) then
+            local ok=pcall(packet.send,{enable=true,air=humanoid and humanoid.FloorMaterial==Enum.Material.Air or nil})
+            if ok then
+                return true,function() packet.send({enable=false}) end,"Inputs"
+            end
+        end
+        local camera=Workspace.CurrentCamera
+        if not camera then return false,nil,"Camera unavailable" end
+        local x,y
+        if nativeUI.inputPoint then x,y=nativeUI.inputPoint(camera) end
+        if not x and ui.window and not ui.window.hidden and not ui.window.animating then
+            if type(ui.window.Hide)=="function" then ui.window:Hide() end
+            return false,nil,"Waiting for menu to clear input area"
+        end
+        return clientInput.pointer(x,y,true)
+    end
+    function clientInput.didPress(now)
+        firstPressAt=firstPressAt or now
+        telemetry.m1Started=true
+    end
+    clientInput.reset()
+end
+
+local inputRoute={release=nil,name=nil}
+local function setAttack(enabled)
+    if heldAttack==enabled then return end
+    local ok,release,name
+    if enabled then
+        ok,release,name=clientInput.attack(os.clock())
+        if ok then inputRoute.release,inputRoute.name=release,name end
+    else
+        ok=inputRoute.release==nil or pcall(inputRoute.release)
+        if ok then inputRoute.release=nil end
     end
     if not ok then
-        notice("attack", "Chưa gửi được M1: " .. tostring(failure or "thiếu input adapter"))
+        notice("attack",enabled and ("Đang thử input M1: "..tostring(name or "chờ input gốc")) or "Đang nhả input M1")
         return
     end
-    heldAttack = enabled
-    notices.attack = nil
-    telemetry.inputProvider = inputRoute.name
-    if enabled then telemetry.presses += 1 else telemetry.releases += 1 end
-    -- The real game handler already owns this state for virtual mouse input.
-    if inputRoute.name == "Inputs" and modules.State then guarded("state", function()
-        if enabled then modules.State:AddClientState("jds")
-        else modules.State:RemoveClientState("jds") end
+    heldAttack=enabled
+    notices.attack=nil
+    telemetry.inputProvider=inputRoute.name
+    if enabled then
+        telemetry.presses+=1;clientInput.didPress(os.clock())
+    else telemetry.releases+=1 end
+    if inputRoute.name=="Inputs" and modules.State then guarded("state",function()
+        if enabled then modules.State:AddClientState("jds") else modules.State:RemoveClientState("jds") end
     end) end
 end
 
@@ -541,6 +706,8 @@ local function setCharacter(value)
     if smart.reset then smart.reset() end
     if pursuit.reset then pursuit.reset() end
     if nativeUI.resetCombat then nativeUI.resetCombat() end
+    if cameraGuard.release then cameraGuard.release() end
+    if clientInput.reset then clientInput.reset() end
     character = value
     humanoid, root = nil, nil
     currentTarget = nil
@@ -566,7 +733,10 @@ local function characterReady()
     end
     if not healthConnection then
         local watched = humanoid
+        local previousHP = watched.Health
         local function healthChanged()
+            if watched.Health < previousHP and pursuit.damaged then pursuit.damaged(os.clock()) end
+            previousHP = watched.Health
             if not alive or not settings.enabled or not settings.protectHP or settings.fly or humanoid ~= watched then return end
             guarded("recovery", function()
                 if watched.Health <= 0 then
@@ -1463,33 +1633,7 @@ do
             Victory = true, Win = true, Won = true, Cleared = true, Success = true,
             Defeat = true, Loss = true, Lost = true })[summary.outcome] == true
     end
-    local function replay(now, summary, decision, state, snapshot)
-        if not settings.autoReplay or not automation.isFinished(summary) or type(summary.runId) ~= "string"
-            or summary.runId == "" or not finite(summary.decisionEndsAt) then return end
-        if snapshot and (snapshot.runId ~= summary.runId or snapshot.lifecycle == "Returning" or snapshot.lifecycle == "Closed") then return end
-        if Workspace:GetServerTimeNow() >= summary.decisionEndsAt then return end
-        if decision and type(decision.choices) == "table" then
-            for _, choice in ipairs(decision.choices) do
-                if choice.userId == player.UserId and (choice.choice == "Replay" or choice.choice == "Return") then
-                    automation.replayStatus = choice.choice == "Replay" and "Game đã nhận phiếu Replay" or "Bạn đã chọn về sảnh"
-                    return
-                end
-            end
-        end
-        if not replayRequest or replayRequest.runId ~= summary.runId then
-            replayRequest = { runId = summary.runId, attempts = 0, nextAt = now + 0.35 }
-        end
-        if now < replayRequest.nextAt or replayRequest.attempts >= 5 then return end
-        local sent = false
-        if state and type(state.sendDecision) == "function" then
-            sent = guarded("automation", function() state.sendDecision("Replay") end)
-        elseif modules.PVERun and modules.PVERun.RunDecision then
-            sent = guarded("automation", function() modules.PVERun.RunDecision.send({ choice = "Replay" }) end)
-        end
-        replayRequest.attempts += 1
-        replayRequest.nextAt = now + 2
-        if sent then automation.replayStatus = "Đã gửi Replay · chờ game mở vòng mới" end
-    end
+
     function automation.step(now)
         attach()
         local state = readStore()
@@ -1518,7 +1662,6 @@ do
         if snapshot and ({ Completed = true, Failed = true, Returning = true, Closed = true })[snapshot.lifecycle] then
             automation.paused = "Vòng chơi đã kết thúc"
         end
-        replay(now, summary, decision, state, snapshot)
         local wave = snapshot and string.format("Wave %s / %s", tostring(snapshot.waveIndex or "?"), tostring(snapshot.waveTotal or "?"))
             or "Đang chờ dữ liệu vòng chơi"
         automation.status = wave .. (automation.replayStatus and "\n" .. automation.replayStatus or "")
@@ -1559,28 +1702,29 @@ do
         local run = playerGui:FindFirstChild("PVERun")
         return run and run:FindFirstChild("Interface")
     end
-    local function virtual()
-        local ok, value = pcall(game.GetService, game, "VirtualInputManager")
-        return ok and value or nil
-    end
-    function nativeUI.key(index, hold)
-        local key, vim = keyCodes[index], virtual()
-        if not key or not vim or UserInputService:GetFocusedTextBox() or heldKeys[key] then return false end
-        local ok, err = pcall(vim.SendKeyEvent, vim, true, key, false, game)
-        if not ok then notice("ui-input", tostring(err)); return false end
-        heldKeys[key] = vim
-        table.insert(workers, task.delay(hold or 0.12, function()
-            if heldKeys[key] == vim then
-                pcall(vim.SendKeyEvent, vim, false, key, false, game)
-                heldKeys[key] = nil
+    function nativeUI.key(index,hold)
+        local key=keyCodes[index]
+        if not key or UserInputService:GetFocusedTextBox() or heldKeys[key] then return false end
+        local ok,release=clientInput.key(key)
+        if not ok then return false end
+        heldKeys[key]=release
+        local attempts=0
+        local function finish()
+            if heldKeys[key]==release then
+                local released=pcall(release)
+                if released then heldKeys[key]=nil end
+                attempts+=1
+                if not released and alive and attempts<12 then table.insert(workers,task.delay(0.12,finish)) end
             end
-        end))
+        end
+        table.insert(workers,task.delay(hold or 0.12,finish))
         return true
     end
+
     function nativeUI.inputPoint(camera)
         local view = camera.ViewportSize
         local main = ui.window and ui.window.main
-        local points = { {0.85,0.55}, {0.96,0.45}, {0.96,0.72}, {0.04,0.45}, {0.5,0.1} }
+        local points = { {0.85,0.55}, {0.93,0.42}, {0.93,0.65}, {0.07,0.42}, {0.5,0.22}, {0.5,0.45}, {0.3,0.35}, {0.7,0.35}, {0.15,0.25}, {0.85,0.25}, {0.5,0.68} }
         for _, point in ipairs(points) do
             local x,y = math.floor(view.X*point[1]),math.floor(view.Y*point[2])
             local blocked = false
@@ -1603,35 +1747,54 @@ do
         end
         return nil,nil
     end
-    local function click(button, alternate, hold)
-        local vim = virtual()
-        if not vim or not visible(button) or UserInputService:GetFocusedTextBox() then return false end
+    local function interactable(button)
+        if not visible(button) or not button:IsA("GuiButton") or button.Active==false then return false end
+        local ok,value=pcall(function() return button.Interactable end)
+        return not ok or value~=false
+    end
+    local function click(button,alternate,hold)
+        if not interactable(button) or UserInputService:GetFocusedTextBox() or clicked then return false end
         if ui.window and not ui.window.hidden then
             if not ui.window.animating and type(ui.window.Hide)=="function" then ui.window:Hide() end
             return false
         end
         if ui.window and ui.window.animating then return false end
-        local p,s = button.AbsolutePosition,button.AbsoluteSize
-        local x,y = p.X+s.X*0.5,p.Y+s.Y*0.5
+        local p,s=button.AbsolutePosition,button.AbsoluteSize
+        local x,y=p.X+s.X*0.5,p.Y+s.Y*0.5
         if alternate then
-            local ok,inset = pcall(function() return game:GetService("GuiService"):GetGuiInset() end)
-            if ok then x+=inset.X; y+=inset.Y end
+            local ok,inset=pcall(function() return game:GetService("GuiService"):GetGuiInset() end)
+            if ok then x+=inset.X;y+=inset.Y end
         end
-        local camera = Workspace.CurrentCamera
+        local camera=Workspace.CurrentCamera
         if not camera or s.X<=0 or s.Y<=0 or x<0 or y<0 or x>camera.ViewportSize.X or y>camera.ViewportSize.Y then return false end
         setAttack(false)
-        local ok,err = pcall(vim.SendMouseButtonEvent,vim,x,y,0,true,game,0)
-        if not ok then notice("ui-input",tostring(err)); return false end
-        clicked = {vim=vim,x=x,y=y}
-        local pending = clicked
-        table.insert(workers,task.delay(hold or 0.08,function()
-            if clicked == pending then
-                pcall(vim.SendMouseButtonEvent,vim,x,y,0,false,game,0)
-                clicked = nil
-            end
-        end))
+        local ok,release=clientInput.pointer(x,y,false)
+        if not ok then return false end
+        clicked={release=release}
+        local pending=clicked
+        local attempts=0
+        local function finish()
+            if clicked~=pending then return end
+            if pcall(release) then clicked=nil;return end
+            attempts+=1
+            if alive and attempts<12 then table.insert(workers,task.delay(0.12,finish)) end
+        end
+        table.insert(workers,task.delay(hold or 0.08,finish))
         return true
     end
+    local function activateReplayButton(button,attempt)
+        if not interactable(button) or UserInputService:GetFocusedTextBox() then return false end
+        -- A second route activates the SAME visible button's own Activated
+        -- signal. Never call sendDecision, RunDecision or teleport here.
+        if attempt%2==1 and type(firesignal)=="function" then
+            local ok=pcall(firesignal,button.Activated,nil,1)
+            if ok then telemetry.replayInput="Button.Activated";return true end
+        end
+        local sent=click(button,attempt%2==1)
+        if sent then telemetry.replayInput="Pointer click" end
+        return sent
+    end
+
     local function cardDefinition(card)
         local labels,title,seenTitles = {},{},{}
         for _, object in ipairs(card:GetDescendants()) do
@@ -1815,19 +1978,19 @@ do
             end
         else offerRoot=nil end
         local summary=root:FindFirstChild("Summary")
-        if not summary or not visible(summary) then summaryRoot=nil; return end
+        if not summary or not visible(summary) then summaryRoot=nil;nativeUI.observation.vote=nil;return end
         nativeUI.overlayBusy=true
         automation.paused="Vòng chơi đã kết thúc"
         local complete,failed,seconds=false,false,nil
         for _,object in ipairs(summary:GetDescendants()) do
             if object:IsA("TextLabel") and visible(object) then
                 local value=text(object.Text)
-                if value=="RUN COMPLETE" and object.TextTransparency<0.95 then complete=true end
-                if value=="RUN FAILED" and object.TextTransparency<0.95 then failed=true end
-                if object.Name=="Seconds" then seconds=tonumber(value:match("^(%d+%.?%d*)s$")) end
+                if value:upper()=="RUN COMPLETE" and object.TextTransparency<0.95 then complete=true end
+                if value:upper()=="RUN FAILED" and object.TextTransparency<0.95 then failed=true end
+                if object.Name=="Seconds" then seconds=tonumber(value:match("(%d+%.?%d*)")) end
             end
         end
-        if summary~=summaryRoot then summaryRoot,summaryAt,replayNext,replayAttempts=summary,now,now+1,0 end
+        if summary~=summaryRoot then summaryRoot,summaryAt,replayNext,replayAttempts=summary,now,now+0.8,0;nativeUI.observation.vote=nil end
         local returnNode=summary:FindFirstChild("Return",true)
         local replayNode=summary:FindFirstChild("Replay",true)
         local userName=tostring(player.UserId)
@@ -1839,10 +2002,10 @@ do
             nativeUI.observation.vote="Replay"
             automation.status="Game đã nhận Replay · UI gốc"; return
         end
-        if not settings.autoReplay or not (complete or failed) or not seconds or seconds<=0
+        if not settings.autoReplay or not (complete or failed) or seconds~=nil and seconds<=0
             or not replayNode or now<replayNext or replayAttempts>=5 then return end
         local button=replayNode:IsA("GuiButton") and replayNode or replayNode:FindFirstChildWhichIsA("GuiButton",true)
-        if button and click(button,replayAttempts%2==1) then
+        if button and activateReplayButton(button,replayAttempts) then
             replayAttempts+=1;replayNext=now+2
             telemetry.uiReplayRequests=(telemetry.uiReplayRequests or 0)+1
             telemetry.awaitingReplayTransition=true
@@ -1852,12 +2015,9 @@ do
         end
     end
     function nativeUI.cleanup()
-        for key,vim in pairs(heldKeys) do pcall(vim.SendKeyEvent,vim,false,key,false,game) end
+        for _,release in pairs(heldKeys) do pcall(release) end
         table.clear(heldKeys)
-        if clicked then
-            pcall(clicked.vim.SendMouseButtonEvent,clicked.vim,clicked.x,clicked.y,0,false,game,0)
-            clicked=nil
-        end
+        if clicked then pcall(clicked.release);clicked=nil end
     end
 end
 
@@ -2043,13 +2203,93 @@ do
     for model in pairs(candidates) do cutscenes.watch(model) end
 end
 
+-- Release the original game's touch mouse-lock through its own camera
+-- handler when available. The fallback is limited to identified lock state;
+-- Scriptable skill/boss cameras are left to their own cleanup callbacks.
+do
+    local controlled,saved,handlerSeen
+    local lastProbe=0
+    local function handler()
+        local controller=modules.Character
+        if controller and controller.Character==character then
+            local value=controller.CameraHandler
+            if type(value)=="table" and value.Character==character then return value end
+        end
+    end
+    local function lockBillboard()
+        for _,object in ipairs(playerGui:GetChildren()) do
+            if object:IsA("BillboardGui") and object.Name=="LockOnBillboard" and object.Enabled then return object end
+        end
+    end
+    function cameraGuard.release()
+        if controlled and saved then
+            -- Restore only properties still holding our assigned value.
+            pcall(function()
+                if UserInputService.MouseBehavior==Enum.MouseBehavior.Default then UserInputService.MouseBehavior=saved.mouse end
+                local userSettings=UserSettings():GetService("UserGameSettings")
+                if userSettings.RotationType==Enum.RotationType.MovementRelative then userSettings.RotationType=saved.rotation end
+            end)
+        end
+        controlled,saved,handlerSeen=nil,nil,nil
+        telemetry.cameraUnlocked=false
+    end
+    function cameraGuard.step(now)
+        if not alive or not settings.enabled or not settings.freeCamera or not character or not humanoid or humanoid.Health<=0 then
+            cameraGuard.release();return
+        end
+        local camera=Workspace.CurrentCamera
+        if not camera or camera.CameraType==Enum.CameraType.Scriptable then return end
+        if not controlled then
+            local ok,rotation=pcall(function() return UserSettings():GetService("UserGameSettings").RotationType end)
+            saved={mouse=UserInputService.MouseBehavior,rotation=ok and rotation or Enum.RotationType.MovementRelative}
+            controlled=true
+        end
+        local value=handler()
+        local locked=value and value.ActiveLockTarget
+        if value and (locked or value~=handlerSeen or camera.CameraType==Enum.CameraType.Track) then
+            if locked and type(value.TargetLockOn)=="function" then pcall(value.TargetLockOn,value) end
+            if type(value.SetMouseLock)=="function" then pcall(value.SetMouseLock,value,false) end
+            handlerSeen=value
+        end
+        if now-lastProbe>=0.2 then
+            lastProbe=now
+            local billboard=lockBillboard()
+            if billboard then
+                -- This is the exact binding in the supplied CameraHandler.
+                pcall(RunService.UnbindFromRenderStep,RunService,"CharacterLock")
+                billboard.Enabled=false;billboard.Adornee=nil
+                telemetry.cameraLockReleases=(telemetry.cameraLockReleases or 0)+1
+            end
+        end
+        if camera.CameraType==Enum.CameraType.Track or camera.CameraType==Enum.CameraType.Attach then
+            camera.CameraType=Enum.CameraType.Custom
+            camera.CameraSubject=humanoid
+        end
+        local subject=camera.CameraSubject
+        if not subject or subject:IsA("Humanoid") and (not subject.Parent or subject.Health<=0) then
+            camera.CameraSubject=humanoid
+        end
+        if UserInputService.MouseBehavior~=Enum.MouseBehavior.Default then
+            UserInputService.MouseBehavior=Enum.MouseBehavior.Default
+        end
+        pcall(function()
+            local userSettings=UserSettings():GetService("UserGameSettings")
+            if userSettings.RotationType~=Enum.RotationType.MovementRelative then userSettings.RotationType=Enum.RotationType.MovementRelative end
+        end)
+        telemetry.cameraUnlocked=camera.CameraType==Enum.CameraType.Custom
+        telemetry.cameraMode=tostring(camera.CameraType)
+    end
+end
+
 -- Keep the body upright. Camera aiming is independent of body orientation.
 do
     local lastModel,lastAngle,lastMode
     local lastMove=-math.huge
+    local evadeUntil,radialUntil=0,0
+    function pursuit.damaged(now) evadeUntil=math.max(evadeUntil,now+1.2) end
     local rearAngles={0,math.rad(25),math.rad(-25),math.rad(50),math.rad(-50),math.rad(70),math.rad(-70)}
     function pursuit.reset()
-        lastModel,lastAngle,lastMode=nil,nil,nil;lastMove=-math.huge
+        lastModel,lastAngle,lastMode=nil,nil,nil;lastMove=-math.huge;evadeUntil,radialUntil=0,0
     end
     function pursuit.isBoss(model)
         return model:GetAttribute("NPCBossTitle")~=nil or model:GetAttribute("NPCBossPhase")~=nil
@@ -2066,10 +2306,13 @@ do
         if not part or action=="" or ({idle=true,run=true,walk=true,block=true,stun=true,dead=true,death=true,spawn=true})[action]
             or action:find("intro",1,true) or action:find("phase",1,true) or action:find("awaken",1,true) then return false,false end
         local distance=(part.Position-position).Magnitude
-        if distance>32 then return false,false end
         local radial=action:find("domain",1,true) or action:find("explos",1,true) or action:find("shockwave",1,true)
             or action:find("meteor",1,true) or action:find("aura",1,true) or action:find("roar",1,true)
-        if radial then return true,true end
+        if radial then
+            local horizontal=Vector3.new(position.X-part.Position.X,0,position.Z-part.Position.Z).Magnitude
+            return horizontal<=32,horizontal<=32
+        end
+        if distance>32 then return false,false end
         local toward=Vector3.new(position.X-part.Position.X,0,position.Z-part.Position.Z)
         return toward.Magnitude<0.1 or flatForward(part):Dot(toward.Unit)>0.15,false
     end
@@ -2134,31 +2377,52 @@ do
         local mode=settings.followMode
         if settings.dodge and radial then return pursuit.hoverFrame(model,part,true),"Né diện rộng" end
         if mode=="Thẳng trên đầu" then return pursuit.hoverFrame(model,part,false),"Trên đầu" end
-        if mode=="Tự động né đòn" and not pursuit.isBoss(model) and not danger and not overhead.canBlock(model) then
-            local nearby=0
-            for other in pairs(candidates) do
-                local otherRoot=npcRoot(other)
-                if otherRoot and npcAlive(other) and (otherRoot.Position-part.Position).Magnitude<=10 then nearby+=1 end
-            end
-            if nearby>=3 then
-                local frame=pursuit.hoverFrame(model,part,false)
-                if frame then return frame,"Trên đầu" end
+        if settings.dodge and (danger or os.clock()<evadeUntil) then
+            local frame=pursuit.hoverFrame(model,part,false)
+            if frame then return frame,"Né trên đầu" end
+        end
+        if mode=="Tự động né đòn" then
+            local frame=pursuit.hoverFrame(model,part,false)
+            if frame then
+                local action=tostring(model:GetAttribute("NPCActionAnimation") or ""):lower()
+                if model:GetAttribute("Blocking")==true or action:find("block",1,true) or action:find("guard",1,true) then
+                    local offset=frame.Position-flatForward(part)*3.8
+                    local _,clearance=characterClearance()
+                    local shifted=pursuit.upright(offset,flatForward(part))
+                    if #Workspace:GetPartBoundsInBox(shifted,clearance,spaceParams)==0 then return shifted,"Trên đầu lệch sau" end
+                end
+                return frame,"Trên đầu"
             end
         end
+
         local rear=pursuit.rearFrame(model,part)
         if rear then return rear,"Sau lưng" end
         return pursuit.hoverFrame(model,part,false),"Trên đầu"
     end
+    function pursuit.castOwnsMotion()
+        if root.Anchored or character:GetAttribute("CameraCutscene")==true then return true end
+        local camera=Workspace.CurrentCamera
+        if camera and camera.CameraType==Enum.CameraType.Scriptable then return true end
+        for _,object in ipairs(root:GetChildren()) do
+            if object~=positionAlign and object~=orientationAlign and
+                (object:IsA("BodyMover") or object:IsA("LinearVelocity") or object:IsA("AlignPosition")
+                or object:IsA("VectorForce")) then return true end
+        end
+        return false
+    end
     function pursuit.move(model,part,now,danger,radial)
-        local frame,mode=pursuit.destination(model,part,danger,radial)
+        if settings.dodge and danger then evadeUntil=math.max(evadeUntil,now+0.65) end
+        if settings.dodge and radial then radialUntil=math.max(radialUntil,now+1) end
+        local frame,mode=pursuit.destination(model,part,danger,radial or now<radialUntil)
         if not frame then notice("follow","Đang tìm khoảng trống quanh mục tiêu");setAttack(false);return false end
         notices.follow=nil
         local errorDistance=(root.Position-frame.Position).Magnitude
         if now-lastMove>=0.035 then
-            if positionAlign or orientationAlign then stopMotion() end
             if savedAutoRotate==nil then savedAutoRotate=humanoid.AutoRotate end
             humanoid.AutoRotate=false
             moveRoot(frame)
+            moveTo(frame.Position,frame.Position+frame.LookVector,FARM)
+            lastTeleportSucceededAt=now
             lastMove=now
             telemetry.followMoves=(telemetry.followMoves or 0)+1
         end
@@ -2219,6 +2483,7 @@ do
         if not settings.skills or not inRange or not currentTarget or cutscenes.isBossScene and cutscenes.isBossScene(currentTarget) then
             pending=nil;return false
         end
+        if clientInput.m1Warmup(now) then return false end
         if activeSkill or nativeUI.skillBusy and nativeUI.skillBusy(now) then setAttack(false);return true end
         if pending then
             setAttack(false)
@@ -2237,7 +2502,7 @@ do
             stopMotion()
             local targetRoot=npcRoot(currentTarget)
             local camera=Workspace.CurrentCamera
-            if targetRoot and camera and (targetRoot.Position-camera.CFrame.Position).Magnitude>0.1 then
+            if not settings.freeCamera and targetRoot and camera and (targetRoot.Position-camera.CFrame.Position).Magnitude>0.1 then
                 camera.CFrame=CFrame.lookAt(camera.CFrame.Position,targetRoot.Position)
             end
             local ok,accepted=guarded("skill",function()
@@ -2342,6 +2607,7 @@ end
 -- Repeat normal input; the server still owns stun and attack cooldown.
 local nextM1Press, nextM1Release=0,0
 local function continuousAttack(enabled,now)
+    guarded("input-feedback",function() clientInput.feedback(now,enabled) end)
     if not enabled or not settings.continuousM1 then
         setAttack(enabled);nextM1Press,nextM1Release=0,0;return
     end
@@ -2384,9 +2650,11 @@ local function combatStep(now)
     local danger,radial=pursuit.threat(now)
     local busy=activeSkill~=nil or nativeUI.skillBusy and nativeUI.skillBusy(now)
     local inRange=overhead.distance(currentTarget,root.Position)<=9
-    if not busy then
+    if not busy or not pursuit.castOwnsMotion() then
         inRange=pursuit.move(currentTarget,targetRoot,now,danger,radial)
         danger=pursuit.threat(now)
+    else
+        stopMotion()
     end
     if cutscenes.isBossScene and cutscenes.isBossScene(currentTarget) then
         setAttack(false);smart.reset();statusText="Chờ boss kết thúc mở màn / chuyển phase";return
@@ -2426,7 +2694,7 @@ function telemetry.report()
             hp = npcHealth(currentTarget), maxHP = currentTarget:GetAttribute("NPCMaxHealth"),
             distance = root and part and (part.Position - root.Position).Magnitude or nil }
     end
-    return { version = "SonicPVE-Consolidated-v7", placeId = game.PlaceId, inputProvider = telemetry.inputProvider,
+    return { version = "SonicPVE-Mobile-v7.1.1", placeId = game.PlaceId, inputProvider = telemetry.inputProvider,
         skillKeyRequests = telemetry.skillKeyRequests or 0, uiCardRequests = telemetry.uiCardRequests or 0,
         uiReplayRequests = telemetry.uiReplayRequests or 0, inputPoint = telemetry.inputPoint,
         uiReplayTransitions = telemetry.uiReplayTransitions or 0, uiReplayOutcome = telemetry.uiReplayOutcome,
@@ -2440,6 +2708,9 @@ function telemetry.report()
         lastSkillRequested=telemetry.lastSkillRequested,persistAvailable=persist.available==true,
         bodyUp=root and {x=root.CFrame.UpVector.X,y=root.CFrame.UpVector.Y,z=root.CFrame.UpVector.Z},
         targetType=settings.targetType,smartSkills=settings.skills,
+        touchEnabled=UserInputService.TouchEnabled,freeCamera=settings.freeCamera,cameraUnlocked=telemetry.cameraUnlocked,
+        cameraMode=telemetry.cameraMode,inputRetries=telemetry.inputRetries or 0,inputFeedback=telemetry.inputFeedback,
+        m1Started=telemetry.m1Started,replayInput=telemetry.replayInput,lastInputError=telemetry.lastInputError,
         playerPosition = root and {x=root.Position.X,y=root.Position.Y,z=root.Position.Z},
         hoverError = telemetry.hoverError, hoverRepositions = telemetry.hoverRepositions or 0,
         hoverEnabled = settings.hoverFarm, hoverHeight = settings.hoverHeight,
@@ -2473,6 +2744,8 @@ end
 local function cleanup()
     if not alive then return end
     alive = false
+    pcall(RunService.UnbindFromRenderStep,RunService,"SonicPVEFreeCamera")
+    if cameraGuard.release then cameraGuard.release() end
     if cutscenes.cleanup then cutscenes.cleanup() end
     if overhead.restoreHitboxes then overhead.restoreHitboxes() end
     if powers.cleanup then powers.cleanup() end
@@ -2502,6 +2775,9 @@ connect(RunService.RenderStepped, function()
     end
 end)
 
+RunService:BindToRenderStep("SonicPVEFreeCamera",Enum.RenderPriority.Camera.Value+3,function()
+    if alive and ui.ready then guarded("camera",function() cameraGuard.step(os.clock()) end) end
+end)
 local accumulated = 0
 local slowAccumulated = 0
 local nextAdapterRetry = os.clock() + 5
