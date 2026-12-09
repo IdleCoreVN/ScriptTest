@@ -1,7 +1,7 @@
 --[[
 	ZeroSnowPVE — Jujutsu Beatdown In-Run PVE Automation (LocalScript)
 	Standalone script for PVE runs (independent from the Lobby script).
-	UI Framework: WindUI v1.6.66 (ZeroSnow Crystal Obsidian Theme).
+	UI Framework: ZeroSnowUILib (Frosted Glacial Obsidian).
 	Tabs: Combat & Farm, Evade & Survival, Cards & Replay, Settings.
 ]]
 
@@ -18,38 +18,27 @@ end
 
 local UserInputService = game:GetService("UserInputService")
 
--- === MODULE: ZeroSnowUILib (WindUI v1.6.66 Adapter) ===
+-- === MODULE: ZeroSnowUILib ===
 local ZeroSnowUI = (function()
 --[[
-	ZeroSnowPVE UI Framework — WindUI v1.6.66 Adapter (In-Memory Only)
-	Loads WindUI v1.6.66 over HTTP into RAM with sandboxed no-op FS globals
-	so neither WindUI nor the script creates folders/files in executor workspace.
+	ZeroSnowHub UI Framework
+	Native Luau UI Framework with Frosted Glacial Obsidian (ZeroSnow) aesthetic.
+	Designed for StarterPlayerScripts and DeltaX Mobile (zero HttpGet / loadstring dependencies).
 ]]
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
+local TextService = game:GetService("TextService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
-local WINDUI_URLS = {
-	"https://github.com/Footagesus/WindUI/releases/download/1.6.66/main.lua",
-	"https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
-}
-local CUSTOM_ICON_ID = "rbxassetid://106993568500220" -- Optional: set rbxassetid://... if uploaded to Roblox
-local DEFAULT_ICON = "snowflake"
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+local PlayerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
 
-local TAB_ICONS: { [string]: string } = {
-	["PVE Lobby"] = "swords",
-	["Upgrades & Loot"] = "gem",
-	["Quests & Shop"] = "shopping-bag",
-	["Teleports & Move"] = "navigation",
-	["Combat & Farm"] = "flame",
-	["Cards & Replay"] = "layers",
-	["Settings"] = "settings",
-}
-
-local cachedWindUI: any = nil
-local lowEndModeEnabled = false
-
-local function getExecGlobal(name: string): any
+local function getExecGlobal(name)
 	local okEnv, genv = pcall(function()
 		return getgenv and getgenv()
 	end)
@@ -59,572 +48,2534 @@ local function getExecGlobal(name: string): any
 	return rawget(_G, name)
 end
 
-local function resolveExecFn(name: string): any
-	local fn = getExecGlobal(name)
-	if type(fn) == "function" then
-		return fn
+local function tryCloneRef(inst: Instance): Instance
+	local cr = getExecGlobal("cloneref") or getExecGlobal("clonereference")
+	if type(cr) ~= "function" then
+		local okDirect, direct = pcall(function()
+			return typeof(cloneref) == "function" and cloneref or nil
+		end)
+		if okDirect and type(direct) == "function" then
+			cr = direct
+		end
 	end
-	return nil
+	if type(cr) == "function" then
+		local okC, res = pcall(cr, inst)
+		if okC and typeof(res) == "Instance" then
+			return res
+		end
+	end
+	return inst
 end
 
-local function httpGetText(url: string): string?
-	local okDirect, directBody = pcall(function()
-		return game:HttpGet(url, true)
+local function resolveGuiParent()
+	for _, fnName in ipairs({ "gethui", "get_hidden_gui", "gethiddengui" }) do
+		local gethuiFn = getExecGlobal(fnName)
+		if type(gethuiFn) ~= "function" and fnName == "gethui" then
+			local okDirect, direct = pcall(function()
+				return typeof(gethui) == "function" and gethui or nil
+			end)
+			if okDirect and type(direct) == "function" then
+				gethuiFn = direct
+			end
+		end
+		if type(gethuiFn) == "function" then
+			local okHui, hui = pcall(gethuiFn)
+			if okHui and typeof(hui) == "Instance" then
+				return hui
+			end
+		end
+	end
+
+	local okCore, coreGui = pcall(function()
+		return tryCloneRef(game:GetService("CoreGui"))
 	end)
-	if okDirect and type(directBody) == "string" and #directBody > 50000 then
-		return directBody
+	if okCore and coreGui then
+		local okAccess = pcall(function()
+			return coreGui:FindFirstChild("ZeroSnowPVEGui")
+		end)
+		if okAccess then
+			return coreGui
+		end
 	end
 
+	return PlayerGui or (LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui"))
+end
+
+local function protectGuiIfSupported(gui)
 	local synTbl = getExecGlobal("syn")
-	local httpTbl = getExecGlobal("http")
-	local reqFn = resolveExecFn("request")
-		or resolveExecFn("http_request")
-		or (type(synTbl) == "table" and synTbl.request)
-		or (type(httpTbl) == "table" and httpTbl.request)
-	if type(reqFn) == "function" then
-		local okReq, res = pcall(reqFn, { Url = url, Method = "GET" })
-		if okReq and type(res) == "table" and type(res.Body) == "string" and #res.Body > 50000 then
-			return res.Body
-		end
-	end
-	return nil
-end
-
-local function loadWindUISource(): string
-	local cachedSrc = rawget(_G, "__ZeroSnowWindUISrc")
-	if type(cachedSrc) == "string" and #cachedSrc > 50000 then
-		return cachedSrc
-	end
-
-	for _, url in ipairs(WINDUI_URLS) do
-		local body = httpGetText(url)
-		if body then
-			rawset(_G, "__ZeroSnowWindUISrc", body)
-			return body
-		end
-	end
-
-	error("[ZeroSnowUI] Failed to fetch WindUI v1.6.66 from remote release.")
-end
-
--- Run WindUI chunk with no-op executor FS globals so it never creates workspace folders/files
-local function runSandboxedWindUIChunk(chunk: () -> any, loadFn: any): any
-	local getEnvFn = resolveExecFn("getfenv") or getfenv
-	local setEnvFn = resolveExecFn("setfenv") or setfenv
-	if type(getEnvFn) == "function" and type(setEnvFn) == "function" then
-		local baseEnv = getEnvFn(chunk)
-		local function noop() end
-		local sandboxEnv
-		sandboxEnv = setmetatable({
-			makefolder = noop,
-			writefile = noop,
-			delfile = noop,
-			delfolder = noop,
-			isfolder = function(): boolean return true end,
-			isfile = function(): boolean return false end,
-			readfile = function(): string return "" end,
-			listfiles = function(): { string } return {} end,
-			loadstring = function(code: string, chunkName: string?)
-				local fn, err = loadFn(code, chunkName)
-				if type(fn) == "function" then
-					pcall(setEnvFn, fn, sandboxEnv)
-				end
-				return fn, err
-			end,
-		}, {
-			__index = baseEnv,
-			__newindex = baseEnv,
-		})
-		pcall(setEnvFn, chunk, sandboxEnv)
-	end
-	return chunk()
-end
-
-local function registerZeroSnowTheme(windUI: any)
-	if type(windUI.AddTheme) ~= "function" then
+	if type(synTbl) == "table" and type(synTbl.protect_gui) == "function" then
+		pcall(synTbl.protect_gui, gui)
 		return
 	end
-	pcall(function()
-		windUI:AddTheme({
-			Name = "ZeroSnow",
-			Accent = Color3.fromHex("#111A2B"),
-			Dialog = Color3.fromHex("#0D1422"),
-			Outline = Color3.fromHex("#38BDF8"),
-			Text = Color3.fromHex("#F0F9FF"),
-			Placeholder = Color3.fromHex("#94A3B8"),
-			Background = Color3.fromHex("#070B13"),
-			Button = Color3.fromHex("#1E3A5F"),
-			Icon = Color3.fromHex("#38BDF8"),
-			Toggle = Color3.fromHex("#38BDF8"),
-			Slider = Color3.fromHex("#00E5FF"),
-			Checkbox = Color3.fromHex("#00E5FF"),
-			PanelBackground = Color3.fromHex("#0F172A"),
-			PanelBackgroundTransparency = 0.35,
-			SliderIcon = Color3.fromHex("#7DD3FC"),
-			Primary = Color3.fromHex("#00E5FF"),
-			LabelBackground = Color3.fromHex("#0B1220"),
-			LabelBackgroundTransparency = 0.25,
-			ElementBackground = Color3.fromHex("#111B2E"),
-			ElementBackgroundTransparency = 0.08,
-			TabBackground = Color3.fromHex("#0E1626"),
-			TabBackgroundHover = Color3.fromHex("#162540"),
-			TabBackgroundHoverTransparency = 0,
-			TabBackgroundActive = Color3.fromHex("#1B3154"),
-			TabBackgroundActiveTransparency = 0,
-		})
-		if type(windUI.SetTheme) == "function" then
-			windUI:SetTheme("ZeroSnow")
-		end
-	end)
+	local protectFn = getExecGlobal("protect_gui") or getExecGlobal("protectgui")
+	if type(protectFn) == "function" then
+		pcall(protectFn, gui)
+	end
 end
 
-local function ensureWindUILoaded(): any
-	local injected = getExecGlobal("__ZeroSnowWindUILib")
-	if type(injected) == "table" and type(injected.CreateWindow) == "function" then
-		cachedWindUI = injected
-		registerZeroSnowTheme(cachedWindUI)
-		return cachedWindUI
-	end
+-- ZeroSnow Frosted Glacial Obsidian Palette
+local THEME = {
+	WindowBg = Color3.fromRGB(9, 16, 29),
+	WindowBgDeep = Color3.fromRGB(6, 11, 21),
+	SidebarBg = Color3.fromRGB(11, 19, 34),
+	TopbarBg = Color3.fromRGB(15, 26, 46),
+	TopbarSheen = Color3.fromRGB(22, 40, 71),
+	CardBg = Color3.fromRGB(15, 26, 46),
+	CardHover = Color3.fromRGB(22, 38, 66),
+	CardActive = Color3.fromRGB(19, 38, 69),
+	ControlBg = Color3.fromRGB(21, 35, 58),
+	InputBg = Color3.fromRGB(9, 16, 29),
+	Stroke = Color3.fromRGB(56, 189, 248),
+	StrokeMuted = Color3.fromRGB(37, 59, 92),
+	Accent = Color3.fromRGB(56, 189, 248),
+	AccentLight = Color3.fromRGB(125, 211, 252),
+	AccentFrost = Color3.fromRGB(186, 230, 253),
+	AccentDark = Color3.fromRGB(14, 116, 144),
+	AccentDeep = Color3.fromRGB(12, 74, 110),
+	Text = Color3.fromRGB(248, 250, 252),
+	SubText = Color3.fromRGB(148, 163, 184),
+	MutedText = Color3.fromRGB(100, 116, 139),
+	ToggleOff = Color3.fromRGB(30, 46, 74),
+	Knob = Color3.fromRGB(248, 250, 252),
+	Success = Color3.fromRGB(52, 211, 153),
+	Warning = Color3.fromRGB(251, 191, 36),
+	Danger = Color3.fromRGB(248, 113, 113),
+}
 
-	if cachedWindUI and cachedWindUI.ScreenGui and cachedWindUI.ScreenGui.Parent then
-		return cachedWindUI
-	end
-
-	local src = loadWindUISource()
-	local loadFn = resolveExecFn("loadstring") or loadstring
-	if type(loadFn) ~= "function" then
-		error("[ZeroSnowUI] loadstring unavailable in current environment.")
-	end
-
-	local chunk, compileErr = loadFn(src)
-	if type(chunk) ~= "function" then
-		error("[ZeroSnowUI] WindUI compile failed: " .. tostring(compileErr))
-	end
-
-	local lib = runSandboxedWindUIChunk(chunk, loadFn)
-	if type(lib) ~= "table" or type(lib.CreateWindow) ~= "function" then
-		error("[ZeroSnowUI] WindUI chunk did not return a valid library table.")
-	end
-
-	cachedWindUI = lib
-	if lowEndModeEnabled then
-		cachedWindUI.TransparencyValue = 0
-	end
-	registerZeroSnowTheme(cachedWindUI)
-	return cachedWindUI
-end
-
-local function inferActionIcon(label: string): string
-	local lo = string.lower(label)
-	if string.find(lo, "start", 1, true) or string.find(lo, "join", 1, true) or string.find(lo, "play", 1, true) then
-		return "play"
-	elseif string.find(lo, "refresh", 1, true) or string.find(lo, "reset", 1, true) or string.find(lo, "rejoin", 1, true) then
-		return "rotate-ccw"
-	elseif string.find(lo, "unload", 1, true) or string.find(lo, "stop", 1, true) or string.find(lo, "quit", 1, true) then
-		return "power"
-	elseif string.find(lo, "hide", 1, true) then
-		return "eye-off"
-	elseif string.find(lo, "minimize", 1, true) then
-		return "minimize-2"
-	elseif string.find(lo, "center", 1, true) then
-		return "crosshair"
-	elseif string.find(lo, "buy", 1, true) or string.find(lo, "shop", 1, true) or string.find(lo, "crate", 1, true) then
-		return "shopping-bag"
-	elseif string.find(lo, "claim", 1, true) or string.find(lo, "redeem", 1, true) then
-		return "gift"
-	elseif string.find(lo, "teleport", 1, true) or string.find(lo, "tp", 1, true) then
-		return "navigation"
-	end
-	return "mouse-pointer-click"
-end
-
-local function makeSuppressibleCallback(userCb: ((...any) -> ())?, startSuppressed: boolean?)
-	local suppressed = (startSuppressed == true)
-	local function wrapped(...)
-		if not suppressed and type(userCb) == "function" then
-			userCb(...)
-		end
-	end
-	local function runMaybeSilent(silent: boolean?, fn: () -> ())
-		if silent then
-			suppressed = true
-			local ok, err = pcall(fn)
-			suppressed = false
-			if not ok then
-				warn("[ZeroSnowUI] Widget update failed: " .. tostring(err))
-			end
-		else
-			local ok, err = pcall(fn)
-			if not ok then
-				warn("[ZeroSnowUI] Widget update failed: " .. tostring(err))
-			end
-		end
-	end
-	return wrapped, function(v: boolean)
-		suppressed = v
-	end, runMaybeSilent
-end
+local TWEEN_FAST = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local TWEEN_MED = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
 local ZeroSnowUILib = {}
-
-function ZeroSnowUILib:GetIcon(): string
-	return (CUSTOM_ICON_ID ~= "" and CUSTOM_ICON_ID) or DEFAULT_ICON
-end
+local lowEndMode = false
+local isTouchOnly = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 
 function ZeroSnowUILib:SetLowEndMode(enabled: boolean)
-	lowEndModeEnabled = (enabled == true)
-	if cachedWindUI then
-		cachedWindUI.TransparencyValue = lowEndModeEnabled and 0 or 0.15
-	end
+	lowEndMode = enabled == true
 end
 
-function ZeroSnowUILib:CreateWindow(cfg: {
-	Name: string?,
-	Subtitle: string?,
-	ToggleKey: Enum.KeyCode?,
-	DisplayOrder: number?,
-	Icon: string?,
-})
-	cfg = cfg or {}
-	local winTitle = tostring(cfg.Name or "ZeroSnowPVE")
+local function makeCorner(parent: Instance, radius: number): UICorner
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, radius)
+	corner.Parent = parent
+	return corner
+end
 
-	local windUI = ensureWindUILoaded()
-	local displayIcon = (type(cfg.Icon) == "string" and cfg.Icon ~= "" and cfg.Icon)
-		or (CUSTOM_ICON_ID ~= "" and CUSTOM_ICON_ID)
-		or DEFAULT_ICON
+local function makeStroke(parent: Instance, color: Color3?, thickness: number?, transparency: number?): UIStroke
+	local stroke = Instance.new("UIStroke")
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Color = color or THEME.StrokeMuted
+	stroke.Thickness = thickness or 1
+	stroke.Transparency = transparency or 0
+	stroke.Parent = parent
+	return stroke
+end
 
-	if RunService:IsStudio() and not resolveExecFn("gethui") then
-		local lp = Players.LocalPlayer
-		local pgui = lp and (lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 3))
-		if pgui and windUI.SetParent then
+local function makePadding(parent: Instance, top: number, bottom: number, left: number, right: number): UIPadding
+	local pad = Instance.new("UIPadding")
+	pad.PaddingTop = UDim.new(0, top)
+	pad.PaddingBottom = UDim.new(0, bottom)
+	pad.PaddingLeft = UDim.new(0, left)
+	pad.PaddingRight = UDim.new(0, right)
+	pad.Parent = parent
+	return pad
+end
+
+local function makeGradient(parent: Instance, colorSeq: ColorSequence, rotation: number?, transSeq: NumberSequence?): UIGradient
+	local grad = Instance.new("UIGradient")
+	grad.Color = colorSeq
+	grad.Rotation = rotation or 0
+	if transSeq then
+		grad.Transparency = transSeq
+	end
+	grad.Parent = parent
+	return grad
+end
+
+local function tween(inst: Instance, info: TweenInfo, props: { [string]: any }): Tween?
+	if lowEndMode then
+		for k, v in pairs(props) do
 			pcall(function()
-				windUI:SetParent(pgui)
+				(inst :: any)[k] = v
 			end)
+		end
+		return nil
+	end
+	local t = TweenService:Create(inst, info, props)
+	t:Play()
+	return t
+end
+
+local function roundToStep(value: number, minVal: number, maxVal: number, inc: number): number
+	local snapped = math.round((value - minVal) / inc) * inc + minVal
+	local clamped = math.clamp(snapped, minVal, maxVal)
+	return math.round(clamped * 10000) / 10000
+end
+
+local function formatNumber(value: number, inc: number, suffix: string?): string
+	local numStr: string
+	if inc >= 1 then
+		numStr = tostring(math.round(value))
+	elseif inc >= 0.1 then
+		numStr = string.format("%.1f", value)
+	else
+		numStr = string.format("%.2f", value)
+		numStr = string.gsub(numStr, "(%.%d-)0+$", "%1")
+		numStr = string.gsub(numStr, "%.$", "")
+	end
+	if suffix and suffix ~= "" then
+		if suffix == "x" or suffix == "%" then
+			return numStr .. suffix
+		end
+		return numStr .. " " .. suffix
+	end
+	return numStr
+end
+
+local function resolveExecFnAny(name: string): any
+	local g = getExecGlobal(name)
+	if type(g) == "function" then
+		return g
+	end
+	local okDirect, direct = pcall(function()
+		local fenv = getfenv and getfenv(0)
+		return ((type(fenv) == "table" and type(fenv[name]) == "function") and (fenv[name]) or (nil))
+	end)
+	if okDirect and type(direct) == "function" then
+		return direct
+	end
+	return nil
+end
+
+local ZEROSNOW_ICON_PNG_B64 = [[
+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
+RK5CYII=
+]]
+
+local function decodeBase64Bytes(input: string): string
+	local cleaned = string.gsub(input, "[^A-Za-z0-9+/=]", "")
+	-- Prefer native executor base64 decoder if available (instant on mobile/PC executors)
+	local nativeB64 = resolveExecFnAny("base64_decode") or resolveExecFnAny("base64decode")
+	if type(nativeB64) ~= "function" then
+		local cryptTbl = getExecGlobal("crypt") or getExecGlobal("syn")
+		if type(cryptTbl) == "table" then
+			if type(cryptTbl.base64decode) == "function" then
+				nativeB64 = cryptTbl.base64decode
+			elseif type(cryptTbl.base64_decode) == "function" then
+				nativeB64 = cryptTbl.base64_decode
+			elseif type(cryptTbl.base64) == "table" and type(cryptTbl.base64.decode) == "function" then
+				nativeB64 = cryptTbl.base64.decode
+			end
+		end
+	end
+	if type(nativeB64) == "function" then
+		local okDec, decoded = pcall(nativeB64, cleaned)
+		if okDec and type(decoded) == "string" and #decoded > 8 and string.sub(decoded, 1, 4) == "\137PNG" then
+			return decoded
 		end
 	end
 
-	local openGrad = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromHex("#00E5FF")),
-		ColorSequenceKeypoint.new(0.5, Color3.fromHex("#38BDF8")),
-		ColorSequenceKeypoint.new(1, Color3.fromHex("#2563EB")),
-	})
+	local lookup: { [number]: number } = {}
+	local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	for i = 1, 64 do
+		lookup[string.byte(alphabet, i)] = i - 1
+	end
+	local out: { string } = {}
+	local outN = 0
+	local len = #cleaned
+	for i = 1, len, 4 do
+		local c1 = string.byte(cleaned, i)
+		local c2 = string.byte(cleaned, i + 1)
+		local c3 = string.byte(cleaned, i + 2)
+		local c4 = string.byte(cleaned, i + 3)
+		local v1 = lookup[c1] or 0
+		local v2 = lookup[c2] or 0
+		local v3 = c3 and lookup[c3] or 0
+		local v4 = c4 and lookup[c4] or 0
+		local n = bit32.bor(bit32.lshift(v1, 18), bit32.lshift(v2, 12), bit32.lshift(v3, 6), v4)
+		local b1 = bit32.band(bit32.rshift(n, 16), 0xFF)
+		local b2 = bit32.band(bit32.rshift(n, 8), 0xFF)
+		local b3 = bit32.band(n, 0xFF)
+		if not c3 or c3 == 61 then
+			outN += 1
+			out[outN] = string.char(b1)
+		elseif not c4 or c4 == 61 then
+			outN += 1
+			out[outN] = string.char(b1, b2)
+		else
+			outN += 1
+			out[outN] = string.char(b1, b2, b3)
+		end
+	end
+	return table.concat(out)
+end
 
-	local windWin = windUI:CreateWindow({
-		Title = winTitle,
-		Author = tostring(cfg.Subtitle or "Jujutsu Beatdown"),
-		Icon = displayIcon,
-		IconSize = 24,
-		IconRadius = 6,
-		IconThemed = false,
-		Size = UDim2.fromOffset(600, 470),
-		MinSize = Vector2.new(460, 340),
-		MaxSize = Vector2.new(940, 700),
-		Transparent = not lowEndModeEnabled,
-		Theme = "ZeroSnow",
-		Resizable = true,
-		SideBarWidth = 175,
-		HideSearchBar = false,
-		ScrollBarEnabled = true,
-		ToggleKey = cfg.ToggleKey or Enum.KeyCode.RightShift,
-		Topbar = {
-			Height = 52,
-			ButtonsType = "Default",
-		},
-		OpenButton = {
-			Title = winTitle,
-			Icon = displayIcon,
-			CornerRadius = UDim.new(1, 0),
-			StrokeThickness = 2,
-			Color = openGrad,
-			OnlyMobile = false,
-			Enabled = true,
-			Draggable = true,
-		},
-	})
+local cachedCartoonPngBytes: string? = nil
 
-	pcall(function()
-		windWin:EditOpenButton({
-			Title = winTitle,
-			Icon = displayIcon,
-			CornerRadius = UDim.new(1, 0),
-			StrokeThickness = 2,
-			Color = openGrad,
-			OnlyMobile = false,
-			Enabled = true,
-			Draggable = true,
-		})
-	end)
+-- Custom 128x128 RGBA ZeroSnowHub Rounded-Square Crystal Badge PNG
+local function buildCartoonSquarePngBytes(): string
+	if cachedCartoonPngBytes then
+		return cachedCartoonPngBytes
+	end
+	cachedCartoonPngBytes = decodeBase64Bytes(ZEROSNOW_ICON_PNG_B64)
+	return cachedCartoonPngBytes
+end
 
-	pcall(function()
-		windWin:Tag({
-			Title = "PVE WindUI",
-			Color = Color3.fromHex("#00E5FF"),
-			Radius = 8,
-		})
-	end)
+local cachedZeroSnowAsset: string? = nil
+local zeroSnowAssetChecked = false
 
-	local baseOrder = tonumber(cfg.DisplayOrder) or 500
-	pcall(function()
-		if windUI.ScreenGui then windUI.ScreenGui.DisplayOrder = baseOrder end
-		if windUI.DropdownGui then windUI.DropdownGui.DisplayOrder = baseOrder + 5 end
-		if windUI.NotificationGui then windUI.NotificationGui.DisplayOrder = baseOrder + 10 end
-		if windUI.TooltipGui then windUI.TooltipGui.DisplayOrder = baseOrder + 15 end
-	end)
+local function ensurePortalLogoAsset(forceRewrite: boolean?): string?
+	if zeroSnowAssetChecked and not forceRewrite then
+		return cachedZeroSnowAsset
+	end
+	zeroSnowAssetChecked = true
+	local mf = resolveExecFnAny("makefolder")
+	local isf = resolveExecFnAny("isfolder")
+	local isfl = resolveExecFnAny("isfile")
+	local rf = resolveExecFnAny("readfile")
+	local wf = resolveExecFnAny("writefile")
+	local df = resolveExecFnAny("delfile")
+	local gca = resolveExecFnAny("getcustomasset") or resolveExecFnAny("getsynasset")
 
-	local Window = {}
-	local tabIndexToName: { [number]: string } = {}
-	local nextTabIdx = 0
-	local tabChangedCallbacks: { (string) -> () } = {}
-	local buttonHandlesByFrame: { [Instance]: any } = setmetatable({}, { __mode = "k" })
-
-	if windWin.TabModule and type(windWin.TabModule.OnChange) == "function" then
-		windWin.TabModule:OnChange(function(idx: number)
-			windWin.CurrentTab = idx
-			local tName = tabIndexToName[idx] or ""
-			for _, cb in ipairs(tabChangedCallbacks) do
-				task.spawn(cb, tName)
+	-- Use versioned filename to bust Roblox getcustomasset/ContentProvider texture cache
+	local oldIconPath = "ZeroSnowPVE/assets/cartoon_icon.png"
+	local iconPath = "ZeroSnowPVE/assets/zerosnow_icon_v2.png"
+	if type(mf) == "function" then
+		pcall(function()
+			if type(isf) ~= "function" or not isf("ZeroSnowPVE") then
+				mf("ZeroSnowPVE")
+			end
+			if type(isf) ~= "function" or not isf("ZeroSnowPVE/assets") then
+				mf("ZeroSnowPVE/assets")
 			end
 		end)
 	end
 
+	-- Remove legacy cached icon file if present
+	if type(df) == "function" and type(isfl) == "function" then
+		pcall(function()
+			if isfl(oldIconPath) then
+				df(oldIconPath)
+			end
+		end)
+	end
+
+	if type(wf) == "function" then
+		pcall(function()
+			local pngBytes = buildCartoonSquarePngBytes()
+			local needsWrite = forceRewrite or type(isfl) ~= "function" or not isfl(iconPath)
+			if not needsWrite and type(rf) == "function" then
+				local okRead, existing = pcall(rf, iconPath)
+				if not okRead or existing ~= pngBytes then
+					needsWrite = true
+				end
+			end
+			if needsWrite then
+				wf(iconPath, pngBytes)
+			end
+		end)
+	end
+
+	if type(wf) == "function" and type(gca) == "function" then
+		local okAsset, assetUri = pcall(function()
+			return gca(iconPath)
+		end)
+		if okAsset and type(assetUri) == "string" and assetUri ~= "" then
+			cachedZeroSnowAsset = assetUri
+			return assetUri
+		end
+	end
+	return cachedZeroSnowAsset
+end
+
+local function resolveZeroSnowIconAsset(): string?
+	return ensurePortalLogoAsset(false)
+end
+
+function ZeroSnowUILib:EnsureIconAsset(forceRewrite: boolean?): string?
+	return ensurePortalLogoAsset(forceRewrite)
+end
+
+-- Crisp Cartoon Rounded-Square vector emblem (renders cleanly in Studio & as fallback with bold cel-shaded outlines)
+local function buildZeroSnowVectorIcon(parent: Instance, sizePx: number?, _isCircle: boolean?): Frame
+	local px = sizePx or 46
+	local outerRadius = ((px >= 40) and (12) or (8))
+	local innerRadius = ((px >= 40) and (10) or (6))
+
+	local outerRing = Instance.new("Frame")
+	outerRing.Name = "ZeroSnowVectorEmblem"
+	outerRing.Active = false
+	outerRing.AnchorPoint = Vector2.new(0.5, 0.5)
+	outerRing.Position = UDim2.fromScale(0.5, 0.5)
+	outerRing.Size = UDim2.fromOffset(px, px)
+	outerRing.BackgroundColor3 = Color3.fromRGB(20, 44, 78)
+	outerRing.BorderSizePixel = 0
+	outerRing.Parent = parent
+
+	local outerCorner = Instance.new("UICorner")
+	outerCorner.CornerRadius = UDim.new(0, outerRadius)
+	outerCorner.Parent = outerRing
+
+	makeGradient(
+		outerRing,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(56, 228, 255)),
+			ColorSequenceKeypoint.new(0.52, Color3.fromRGB(46, 218, 142)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 138, 214)),
+		}),
+		135
+	)
+	makeStroke(outerRing, Color3.fromRGB(10, 18, 32), ((px >= 40) and (2.4) or (1.6)), 0)
+
+	-- Inner rounded-square cel-shaded portal disc
+	local innerDisc = Instance.new("Frame")
+	innerDisc.Name = "InnerDisc"
+	innerDisc.Active = false
+	innerDisc.AnchorPoint = Vector2.new(0.5, 0.5)
+	innerDisc.Position = UDim2.fromScale(0.5, 0.5)
+	innerDisc.Size = UDim2.fromScale(0.82, 0.82)
+	innerDisc.BackgroundColor3 = Color3.fromRGB(16, 32, 58)
+	innerDisc.BorderSizePixel = 0
+	innerDisc.Parent = outerRing
+
+	local innerCorner = Instance.new("UICorner")
+	innerCorner.CornerRadius = UDim.new(0, innerRadius)
+	innerCorner.Parent = innerDisc
+
+	makeGradient(
+		innerDisc,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 72, 124)),
+			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(18, 42, 76)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 24, 46)),
+		}),
+		135
+	)
+	makeStroke(innerDisc, Color3.fromRGB(10, 18, 32), ((px >= 40) and (2.0) or (1.4)), 0)
+
+	-- Toxic-green / cyan cartoon portal swirl square accent inside disc
+	local portalSwirl = Instance.new("Frame")
+	portalSwirl.Name = "CartoonSwirl"
+	portalSwirl.Active = false
+	portalSwirl.AnchorPoint = Vector2.new(0.5, 0.5)
+	portalSwirl.Position = UDim2.fromScale(0.5, 0.5)
+	portalSwirl.Size = UDim2.fromScale(0.62, 0.62)
+	portalSwirl.Rotation = 15
+	portalSwirl.BackgroundColor3 = Color3.fromRGB(46, 218, 142)
+	portalSwirl.BackgroundTransparency = 0.22
+	portalSwirl.BorderSizePixel = 0
+	portalSwirl.Parent = innerDisc
+	makeCorner(portalSwirl, ((px >= 40) and (8) or (5)))
+	makeGradient(
+		portalSwirl,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(74, 242, 160)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(56, 228, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(34, 197, 94)),
+		}),
+		45
+	)
+	makeStroke(portalSwirl, Color3.fromRGB(10, 18, 32), ((px >= 40) and (1.6) or (1.1)), 0.1)
+
+	-- 6-pointed ZeroSnow cartoon frost crystal blades with bold dark-ink strokes
+	local barLen = math.max(12, math.floor(px * 0.64))
+	local barThick = math.max(3, math.round(px * 0.085))
+	for _, rot in ipairs({ 0, 60, 120 }) do
+		local ray = Instance.new("Frame")
+		ray.Active = false
+		ray.AnchorPoint = Vector2.new(0.5, 0.5)
+		ray.Position = UDim2.fromScale(0.5, 0.5)
+		ray.Size = UDim2.fromOffset(barThick, barLen)
+		ray.Rotation = rot
+		ray.BackgroundColor3 = Color3.fromRGB(245, 252, 255)
+		ray.BorderSizePixel = 0
+		ray.Parent = outerRing
+		makeCorner(ray, 4)
+		makeStroke(ray, Color3.fromRGB(10, 18, 32), ((px >= 40) and (1.5) or (1.0)), 0)
+		makeGradient(
+			ray,
+			ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(125, 232, 255)),
+				ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(125, 232, 255)),
+			}),
+			90
+		)
+	end
+
+	-- Cross-crystal cartoon accent barbs (rotated 30, 90, 150 deg)
+	local subLen = math.max(8, math.floor(px * 0.38))
+	local subThick = math.max(2, math.round(px * 0.055))
+	for _, rot in ipairs({ 30, 90, 150 }) do
+		local sub = Instance.new("Frame")
+		sub.Active = false
+		sub.AnchorPoint = Vector2.new(0.5, 0.5)
+		sub.Position = UDim2.fromScale(0.5, 0.5)
+		sub.Size = UDim2.fromOffset(subThick, subLen)
+		sub.Rotation = rot
+		sub.BackgroundColor3 = Color3.fromRGB(186, 242, 255)
+		sub.BorderSizePixel = 0
+		sub.Parent = outerRing
+		makeCorner(sub, 3)
+		makeStroke(sub, Color3.fromRGB(10, 18, 32), 1, 0.15)
+	end
+
+	-- Central cartoon diamond portal gem
+	local gemSize = math.max(7, math.round(px * 0.24))
+	local gem = Instance.new("Frame")
+	gem.Active = false
+	gem.AnchorPoint = Vector2.new(0.5, 0.5)
+	gem.Position = UDim2.fromScale(0.5, 0.5)
+	gem.Size = UDim2.fromOffset(gemSize, gemSize)
+	gem.Rotation = 45
+	gem.BackgroundColor3 = Color3.fromRGB(74, 245, 162)
+	gem.BorderSizePixel = 0
+	gem.Parent = outerRing
+	makeCorner(gem, 3)
+	makeStroke(gem, Color3.fromRGB(10, 18, 32), ((px >= 40) and (1.8) or (1.2)), 0)
+
+	local coreDot = Instance.new("Frame")
+	coreDot.Active = false
+	coreDot.AnchorPoint = Vector2.new(0.5, 0.5)
+	coreDot.Position = UDim2.fromScale(0.5, 0.5)
+	coreDot.Size = UDim2.fromScale(0.46, 0.46)
+	coreDot.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	coreDot.BorderSizePixel = 0
+	coreDot.Parent = gem
+	makeCorner(coreDot, 2)
+
+	-- 2 cute cartoon comic specular highlight dots (#FFFFFF) in top-left corner
+	local shineBigSz = math.max(3, math.round(px * 0.11))
+	local shineBig = Instance.new("Frame")
+	shineBig.Name = "ComicShine1"
+	shineBig.Active = false
+	shineBig.Position = UDim2.fromOffset(math.max(4, math.round(px * 0.15)), math.max(4, math.round(px * 0.15)))
+	shineBig.Size = UDim2.fromOffset(shineBigSz, math.max(2, math.round(shineBigSz * 0.75)))
+	shineBig.Rotation = -20
+	shineBig.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	shineBig.BackgroundTransparency = 0.08
+	shineBig.BorderSizePixel = 0
+	shineBig.Parent = outerRing
+	makeCorner(shineBig, 99)
+
+	local shineSmallSz = math.max(2, math.round(px * 0.065))
+	local shineSmall = Instance.new("Frame")
+	shineSmall.Name = "ComicShine2"
+	shineSmall.Active = false
+	shineSmall.Position = UDim2.fromOffset(math.max(8, math.round(px * 0.28)), math.max(3, math.round(px * 0.13)))
+	shineSmall.Size = UDim2.fromOffset(shineSmallSz, shineSmallSz)
+	shineSmall.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	shineSmall.BackgroundTransparency = 0.12
+	shineSmall.BorderSizePixel = 0
+	shineSmall.Parent = outerRing
+	makeCorner(shineSmall, 99)
+
+	return outerRing
+end
+
+local buildZeroSnowVectorEmblem = buildZeroSnowVectorIcon
+
+function ZeroSnowUILib:CreateWindow(config)
+	local cfg = config or {}
+	local windowTitle = cfg.Name or "ZeroSnowPVE"
+	local windowSubtitle = cfg.Subtitle or "Jujutsu Beatdown"
+	local toggleKey = cfg.ToggleKey or Enum.KeyCode.RightShift
+	local displayOrder = cfg.DisplayOrder or 500
+
+	local connections: { RBXScriptConnection } = {}
+	local function track(conn: RBXScriptConnection): RBXScriptConnection
+		table.insert(connections, conn)
+		return conn
+	end
+
+	local guiParent = resolveGuiParent()
+
+	-- Remove older instance if re-executed (auto-destroy ZeroSnowPVEGui)
+	for _, holder in ipairs({ guiParent, PlayerGui }) do
+		for _, oldName in ipairs({ "ZeroSnowPVEGui" }) do
+			local okFind, oldGui = pcall(function()
+				return holder and holder:FindFirstChild(oldName)
+			end)
+			if okFind and oldGui then
+				pcall(function()
+					oldGui:Destroy()
+				end)
+			end
+		end
+	end
+
+	local isMinimized = false
+	local isVisible = true
+	local destroyed = false
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "ZeroSnowPVEGui"
+	screenGui.IgnoreGuiInset = true
+	pcall(function()
+		(screenGui :: any).ScreenInsets = Enum.ScreenInsets.None
+	end)
+	screenGui.ResetOnSpawn = false
+	screenGui.DisplayOrder = displayOrder
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui:SetAttribute("KeepDuringLoadingScreen", true)
+	pcall(protectGuiIfSupported, screenGui)
+	if guiParent then
+		pcall(function()
+			screenGui.Parent = guiParent
+		end)
+	end
+	if not screenGui.Parent then
+		local pgFallback = PlayerGui or (LocalPlayer and (LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)))
+		if pgFallback then
+			pcall(function()
+				screenGui.Parent = pgFallback
+			end)
+		end
+	end
+
+	local isolationHidden = false
+	local syntheticClickBlockedUntil = 0
+
+	-- Keep ScreenGui Enabled even when other scripts (ResearchLab / AssemblyBench) batch-hide PlayerGui
+	track(screenGui:GetPropertyChangedSignal("Enabled"):Connect(function()
+		if not destroyed and not screenGui.Enabled then
+			task.defer(function()
+				if not destroyed and screenGui.Parent and not screenGui.Enabled then
+					screenGui.Enabled = true
+				end
+			end)
+		end
+	end))
+
+	-- Notification stack (bottom-right)
+	local notifyContainer = Instance.new("Frame")
+	notifyContainer.Name = "Notifications"
+	notifyContainer.Active = false
+	notifyContainer.AnchorPoint = Vector2.new(1, 1)
+	notifyContainer.Position = UDim2.new(1, -18, 1, -18)
+	notifyContainer.Size = UDim2.fromOffset(312, 340)
+	notifyContainer.BackgroundTransparency = 1
+	notifyContainer.Parent = screenGui
+
+	local notifyLayout = Instance.new("UIListLayout")
+	notifyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	notifyLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+	notifyLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+	notifyLayout.Padding = UDim.new(0, 8)
+	notifyLayout.Parent = notifyContainer
+
+	-- Main Window (Top-left anchored in offset px so minimize/scale/dropdowns never jump topbar)
+	local WINDOW_W = 644
+	local WINDOW_H = 460
+	local SIDEBAR_W = 160
+	local TOPBAR_H = 52
+
+	local isPinned = false
+	local currentWindowH = WINDOW_H
+
+	local mainFrame = Instance.new("Frame")
+	mainFrame.Name = "MainWindow"
+	mainFrame.Active = true
+	mainFrame.AnchorPoint = Vector2.new(0, 0)
+	mainFrame.Position = UDim2.fromOffset(100, 80)
+	mainFrame.Size = UDim2.fromOffset(WINDOW_W, WINDOW_H)
+	mainFrame.BackgroundColor3 = THEME.WindowBg
+	mainFrame.BorderSizePixel = 0
+	mainFrame.ClipsDescendants = true
+	mainFrame.Parent = screenGui
+	makeCorner(mainFrame, 12)
+	makeGradient(
+		mainFrame,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(12, 21, 38)),
+			ColorSequenceKeypoint.new(0.45, THEME.WindowBg),
+			ColorSequenceKeypoint.new(1, THEME.WindowBgDeep),
+		}),
+		145
+	)
+	local mainStroke = makeStroke(mainFrame, THEME.Stroke, 1.2, 0.42)
+	makeGradient(
+		mainStroke,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, THEME.AccentFrost),
+			ColorSequenceKeypoint.new(0.35, THEME.Accent),
+			ColorSequenceKeypoint.new(0.8, THEME.StrokeMuted),
+			ColorSequenceKeypoint.new(1, THEME.AccentLight),
+		}),
+		45
+	)
+
+	local uiScale = Instance.new("UIScale")
+	uiScale.Scale = 1
+	uiScale.Parent = mainFrame
+
+	local pageSyncFns: { () -> () } = {}
+	local paraRefreshFns: { () -> () } = {}
+	local function syncAllPages()
+		for _, fn in ipairs(paraRefreshFns) do
+			pcall(fn)
+		end
+		for _, fn in ipairs(pageSyncFns) do
+			pcall(fn)
+		end
+	end
+
+	local function getViewportSize(): Vector2
+		if screenGui.Parent and screenGui.AbsoluteSize.X > 50 and screenGui.AbsoluteSize.Y > 50 then
+			return screenGui.AbsoluteSize
+		end
+		local cam = workspace.CurrentCamera
+		if cam then
+			return cam.ViewportSize
+		end
+		return Vector2.new(1280, 720)
+	end
+
+	local function computeTargetScale(vp: Vector2): number
+		local scaleX = (vp.X - 16) / WINDOW_W
+		local scaleY = (vp.Y - 16) / WINDOW_H
+		return math.clamp(math.round(math.min(1, scaleX, scaleY) * 100) / 100, 0.35, 1)
+	end
+
+	local clampingPos = false
+	local function clampPosition(x: number, y: number, hOverride: number?): (number, number)
+		local vp = getViewportSize()
+		local margin = 6
+		local refH = hOverride or currentWindowH
+		local sc = math.max(0.1, uiScale.Scale)
+		local visW = WINDOW_W * sc
+		local visH = refH * sc
+		local maxX = math.max(margin, math.floor(vp.X - visW - margin))
+		local maxY = math.max(margin, math.floor(vp.Y - visH - margin))
+		return math.clamp(math.round(x), margin, maxX), math.clamp(math.round(y), margin, maxY)
+	end
+
+	local function applyClampedMainPosition(x: number, y: number, hOverride: number?)
+		local nx, ny = clampPosition(x, y, hOverride)
+		clampingPos = true
+		mainFrame.Position = UDim2.fromOffset(nx, ny)
+		clampingPos = false
+	end
+
+	local function centerWindow()
+		local vp = getViewportSize()
+		local sc = math.max(0.1, uiScale.Scale)
+		local cx = (vp.X - WINDOW_W * sc) * 0.5
+		local cy = (vp.Y - WINDOW_H * sc) * 0.5
+		applyClampedMainPosition(cx, cy, WINDOW_H)
+	end
+
+	local lastVp = Vector2.zero
+	local hasCenteredOnce = false
+	local function updateResponsiveScale(forceCenter: boolean?)
+		local vp = getViewportSize()
+		if vp.X <= 50 or vp.Y <= 50 then
+			return
+		end
+		local nextScale = computeTargetScale(vp)
+		local shouldCenter = (forceCenter == true) or (not hasCenteredOnce)
+		local scaleChanged = math.abs(uiScale.Scale - nextScale) > 0.005
+		if not shouldCenter and not scaleChanged and (math.abs(vp.X - lastVp.X) <= 2 and math.abs(vp.Y - lastVp.Y) <= 2) then
+			return
+		end
+		lastVp = vp
+		hasCenteredOnce = true
+		if scaleChanged then
+			uiScale.Scale = nextScale
+		end
+		if shouldCenter then
+			centerWindow()
+		else
+			local curPos = mainFrame.Position
+			applyClampedMainPosition(curPos.X.Offset, curPos.Y.Offset)
+		end
+		task.defer(syncAllPages)
+	end
+	track(uiScale:GetPropertyChangedSignal("Scale"):Connect(function()
+		if not destroyed then
+			task.defer(syncAllPages)
+		end
+	end))
+	updateResponsiveScale(true)
+	track(mainFrame:GetPropertyChangedSignal("Position"):Connect(function()
+		if clampingPos or destroyed then
+			return
+		end
+		local cur = mainFrame.Position
+		local nx, ny = clampPosition(cur.X.Offset, cur.Y.Offset)
+		if math.abs(cur.X.Scale) > 0.0001 or math.abs(cur.Y.Scale) > 0.0001 or cur.X.Offset ~= nx or cur.Y.Offset ~= ny then
+			clampingPos = true
+			mainFrame.Position = UDim2.fromOffset(nx, ny)
+			clampingPos = false
+		end
+	end))
+	track(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		updateResponsiveScale(false)
+	end))
+	local function bindCameraScale()
+		local cam = workspace.CurrentCamera
+		if cam then
+			track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+				updateResponsiveScale(false)
+			end))
+		end
+	end
+	bindCameraScale()
+	track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+		updateResponsiveScale(false)
+		bindCameraScale()
+	end))
+
+	local resolvedIconAsset = resolveZeroSnowIconAsset()
+
+	-- Topbar (Frosted glacial obsidian header with sheen & crest badge)
+	local topbar = Instance.new("Frame")
+	topbar.Name = "Topbar"
+	topbar.Active = true
+	topbar.Size = UDim2.new(1, 0, 0, TOPBAR_H)
+	topbar.BackgroundColor3 = THEME.TopbarBg
+	topbar.BorderSizePixel = 0
+	topbar.Parent = mainFrame
+	makeCorner(topbar, 12)
+	makeGradient(
+		topbar,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, THEME.TopbarSheen),
+			ColorSequenceKeypoint.new(0.45, THEME.TopbarBg),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(11, 20, 36)),
+		}),
+		18
+	)
+
+	-- Cover bottom rounded corners of topbar so it sits flush with body
+	local topbarMask = Instance.new("Frame")
+	topbarMask.Active = false
+	topbarMask.Size = UDim2.new(1, 0, 0, 12)
+	topbarMask.Position = UDim2.new(0, 0, 1, -12)
+	topbarMask.BackgroundColor3 = THEME.TopbarBg
+	topbarMask.BackgroundTransparency = 0.05
+	topbarMask.BorderSizePixel = 0
+	topbarMask.Parent = topbar
+
+	-- Top frost rim highlight (subtle static ice sheen)
+	local topFrostRim = Instance.new("Frame")
+	topFrostRim.Active = false
+	topFrostRim.Size = UDim2.new(1, -24, 0, 1)
+	topFrostRim.Position = UDim2.fromOffset(12, 0)
+	topFrostRim.BackgroundColor3 = THEME.AccentFrost
+	topFrostRim.BackgroundTransparency = 0.25
+	topFrostRim.BorderSizePixel = 0
+	topFrostRim.Parent = topbar
+	makeGradient(
+		topFrostRim,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, THEME.Accent),
+			ColorSequenceKeypoint.new(0.5, THEME.AccentFrost),
+			ColorSequenceKeypoint.new(1, THEME.Accent),
+		}),
+		0,
+		NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.2, 0.2),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(0.8, 0.2),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+	)
+
+	-- Bottom glacial divider line
+	local topDivider = Instance.new("Frame")
+	topDivider.Active = false
+	topDivider.Size = UDim2.new(1, 0, 0, 1)
+	topDivider.Position = UDim2.new(0, 0, 1, -1)
+	topDivider.BackgroundColor3 = THEME.Accent
+	topDivider.BackgroundTransparency = 0.45
+	topDivider.BorderSizePixel = 0
+	topDivider.Parent = topbar
+	makeGradient(
+		topDivider,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, THEME.AccentLight),
+			ColorSequenceKeypoint.new(0.35, THEME.Accent),
+			ColorSequenceKeypoint.new(1, THEME.StrokeMuted),
+		}),
+		0
+	)
+
+	-- Brand Crest Badge in Topbar
+	local brandBadge = Instance.new("Frame")
+	brandBadge.Name = "BrandBadge"
+	brandBadge.Active = false
+	brandBadge.Size = UDim2.fromOffset(32, 32)
+	brandBadge.Position = UDim2.new(0, 12, 0.5, -16)
+	brandBadge.BackgroundTransparency = 1
+	brandBadge.BorderSizePixel = 0
+	brandBadge.Parent = topbar
+
+	if resolvedIconAsset then
+		local miniLogo = Instance.new("ImageLabel")
+		miniLogo.Name = "BrandIcon"
+		miniLogo.Active = false
+		miniLogo.BackgroundTransparency = 1
+		miniLogo.Size = UDim2.fromScale(1, 1)
+		miniLogo.Image = resolvedIconAsset
+		miniLogo.ScaleType = Enum.ScaleType.Fit
+		miniLogo.Parent = brandBadge
+		makeCorner(miniLogo, 8)
+	else
+		buildZeroSnowVectorIcon(brandBadge, 30, false)
+	end
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Active = false
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Position = UDim2.fromOffset(52, 8)
+	titleLabel.Size = UDim2.new(1, -148, 0, 19)
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.Text = windowTitle
+	titleLabel.TextColor3 = THEME.Text
+	titleLabel.TextSize = 15
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	titleLabel.Parent = topbar
+
+	local subDot = Instance.new("Frame")
+	subDot.Active = false
+	subDot.Size = UDim2.fromOffset(5, 5)
+	subDot.Position = UDim2.fromOffset(53, 33)
+	subDot.BackgroundColor3 = THEME.Accent
+	subDot.BorderSizePixel = 0
+	subDot.Parent = topbar
+	makeCorner(subDot, 99)
+
+	local subLabel = Instance.new("TextLabel")
+	subLabel.Active = false
+	subLabel.BackgroundTransparency = 1
+	subLabel.Position = UDim2.fromOffset(63, 28)
+	subLabel.Size = UDim2.new(1, -160, 0, 15)
+	subLabel.Font = Enum.Font.GothamMedium
+	subLabel.Text = windowSubtitle
+	subLabel.TextColor3 = THEME.AccentLight
+	subLabel.TextSize = 11
+	subLabel.TextXAlignment = Enum.TextXAlignment.Left
+	subLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	subLabel.Parent = topbar
+
+	local function makeHeaderBtn(text: string, width: number, offsetX: number, hoverAccent: Color3?): TextButton
+		local btn = Instance.new("TextButton")
+		btn.Active = true
+		btn.Size = UDim2.fromOffset(width, 28)
+		btn.AnchorPoint = Vector2.new(1, 0.5)
+		btn.Position = UDim2.new(1, offsetX, 0.5, 0)
+		btn.BackgroundColor3 = THEME.ControlBg
+		btn.BackgroundTransparency = 0.12
+		btn.Text = text
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = ((width > 32) and (11) or (14))
+		btn.TextColor3 = THEME.SubText
+		btn.AutoButtonColor = false
+		btn.Parent = topbar
+		makeCorner(btn, 7)
+		local btnStroke = makeStroke(btn, THEME.StrokeMuted, 1, 0.35)
+
+		local hColor = hoverAccent or THEME.AccentLight
+		if not isTouchOnly then
+			track(btn.MouseEnter:Connect(function()
+				tween(btn, TWEEN_FAST, { BackgroundColor3 = THEME.CardHover, TextColor3 = hColor })
+				tween(btnStroke, TWEEN_FAST, { Color = hColor, Transparency = 0.25 })
+			end))
+			track(btn.MouseLeave:Connect(function()
+				tween(btn, TWEEN_FAST, { BackgroundColor3 = THEME.ControlBg, TextColor3 = THEME.SubText })
+				tween(btnStroke, TWEEN_FAST, { Color = THEME.StrokeMuted, Transparency = 0.35 })
+			end))
+		end
+		return btn
+	end
+
+	local closeBtn = makeHeaderBtn("×", 28, -12, THEME.Danger)
+	closeBtn.Name = "CloseBtn"
+	local minimizeBtn = makeHeaderBtn("−", 28, -46, THEME.AccentLight)
+	minimizeBtn.Name = "MinimizeBtn"
+
+	-- Floating Cartoon Rounded-Square ZeroSnow toggle button (cel-shaded square badge, clamped to screen bounds)
+	local togglePill = Instance.new("TextButton")
+	togglePill.Name = "TogglePill"
+	togglePill.Active = true
+	togglePill.Position = UDim2.fromOffset(14, 100)
+	togglePill.Size = UDim2.new(0, 54, 0, 54)
+	togglePill.BackgroundColor3 = Color3.fromRGB(16, 30, 52)
+	togglePill.BackgroundTransparency = 0
+	togglePill.BorderSizePixel = 0
+	togglePill.Text = ""
+	togglePill.AutoButtonColor = false
+	togglePill.Visible = false
+	togglePill.Parent = screenGui
+
+	local toggleCorner = Instance.new("UICorner")
+	toggleCorner.CornerRadius = UDim.new(0, 14)
+	toggleCorner.Parent = togglePill
+
+	local toggleStroke = Instance.new("UIStroke")
+	toggleStroke.Name = "ToggleStroke"
+	toggleStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	toggleStroke.Thickness = 3.2
+	toggleStroke.Color = Color3.fromRGB(56, 228, 255)
+	toggleStroke.Transparency = 0
+	toggleStroke.Parent = togglePill
+
+	local zeroSnowLogo = Instance.new("ImageLabel")
+	zeroSnowLogo.Name = "ZeroSnowLogo"
+	zeroSnowLogo.Active = false
+	zeroSnowLogo.BackgroundTransparency = 1
+	zeroSnowLogo.AnchorPoint = Vector2.new(0.5, 0.5)
+	zeroSnowLogo.Position = UDim2.fromScale(0.5, 0.5)
+	zeroSnowLogo.Size = ((resolvedIconAsset) and (UDim2.fromScale(1, 1)) or (UDim2.new(1, -4, 1, -4)))
+	zeroSnowLogo.ScaleType = Enum.ScaleType.Fit
+	zeroSnowLogo.Parent = togglePill
+	local logoCorner = Instance.new("UICorner")
+	logoCorner.CornerRadius = UDim.new(0, 12)
+	logoCorner.Parent = zeroSnowLogo
+
+	local vectorToggleFallback = buildZeroSnowVectorIcon(togglePill, 46, false)
+	if resolvedIconAsset then
+		zeroSnowLogo.Image = resolvedIconAsset
+		zeroSnowLogo.Visible = true
+		vectorToggleFallback.Visible = false
+		togglePill.BackgroundTransparency = 1
+		toggleStroke.Transparency = 1
+	else
+		zeroSnowLogo.Image = ""
+		zeroSnowLogo.Visible = false
+		vectorToggleFallback.Visible = true
+	end
+
+	local cartoonRim = Instance.new("Frame")
+	cartoonRim.Name = "CartoonRim"
+	cartoonRim.Active = false
+	cartoonRim.Size = UDim2.new(1, -6, 1, -6)
+	cartoonRim.Position = UDim2.new(0, 3, 0, 3)
+	cartoonRim.BackgroundTransparency = 1
+	cartoonRim.BorderSizePixel = 0
+	cartoonRim.ZIndex = 4
+	cartoonRim.Visible = (resolvedIconAsset == nil)
+	cartoonRim.Parent = togglePill
+	local cartoonRimCorner = Instance.new("UICorner")
+	cartoonRimCorner.CornerRadius = UDim.new(0, 11)
+	cartoonRimCorner.Parent = cartoonRim
+	local cartoonRimStroke = Instance.new("UIStroke")
+	cartoonRimStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	cartoonRimStroke.Thickness = 2
+	cartoonRimStroke.Color = Color3.fromRGB(8, 15, 28)
+	cartoonRimStroke.Transparency = 0
+	cartoonRimStroke.Parent = cartoonRim
+
+	local cartoonGloss = Instance.new("Frame")
+	cartoonGloss.Name = "CartoonGloss"
+	cartoonGloss.Active = false
+	cartoonGloss.Size = UDim2.new(1, -14, 0, 8)
+	cartoonGloss.Position = UDim2.new(0, 7, 0, 5)
+	cartoonGloss.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	cartoonGloss.BackgroundTransparency = 0.78
+	cartoonGloss.BorderSizePixel = 0
+	cartoonGloss.ZIndex = 5
+	cartoonGloss.Visible = (resolvedIconAsset == nil)
+	cartoonGloss.Parent = togglePill
+	local cartoonGlossCorner = Instance.new("UICorner")
+	cartoonGlossCorner.CornerRadius = UDim.new(0, 6)
+	cartoonGlossCorner.Parent = cartoonGloss
+
+	if not isTouchOnly then
+		track(togglePill.MouseEnter:Connect(function()
+			if resolvedIconAsset then
+				tween(toggleStroke, TWEEN_FAST, { Color = Color3.fromRGB(56, 228, 255), Thickness = 2.4, Transparency = 0.25 })
+			else
+				tween(togglePill, TWEEN_FAST, { BackgroundColor3 = Color3.fromRGB(24, 46, 78) })
+				tween(toggleStroke, TWEEN_FAST, { Color = Color3.fromRGB(74, 245, 162), Thickness = 3.5 })
+			end
+		end))
+		track(togglePill.MouseLeave:Connect(function()
+			if resolvedIconAsset then
+				tween(toggleStroke, TWEEN_FAST, { Transparency = 1 })
+			else
+				tween(togglePill, TWEEN_FAST, { BackgroundColor3 = Color3.fromRGB(16, 30, 52) })
+				tween(toggleStroke, TWEEN_FAST, { Color = Color3.fromRGB(56, 228, 255), Thickness = 3.2 })
+			end
+		end))
+	end
+
+	-- Body container
+	local bodyFrame = Instance.new("Frame")
+	bodyFrame.Name = "Body"
+	bodyFrame.Active = false
+	bodyFrame.Position = UDim2.fromOffset(0, TOPBAR_H)
+	bodyFrame.Size = UDim2.new(1, 0, 1, -TOPBAR_H)
+	bodyFrame.BackgroundTransparency = 1
+	bodyFrame.Parent = mainFrame
+
+	-- Left Sidebar (Frosted polar navy)
+	local sidebar = Instance.new("Frame")
+	sidebar.Name = "Sidebar"
+	sidebar.Active = false
+	sidebar.Size = UDim2.new(0, SIDEBAR_W, 1, 0)
+	sidebar.BackgroundColor3 = THEME.SidebarBg
+	sidebar.BorderSizePixel = 0
+	sidebar.Parent = bodyFrame
+	makeGradient(
+		sidebar,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(13, 23, 41)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(8, 14, 26)),
+		}),
+		90
+	)
+
+	local sidebarDivider = Instance.new("Frame")
+	sidebarDivider.Active = false
+	sidebarDivider.Size = UDim2.new(0, 1, 1, 0)
+	sidebarDivider.Position = UDim2.new(1, -1, 0, 0)
+	sidebarDivider.BackgroundColor3 = THEME.StrokeMuted
+	sidebarDivider.BackgroundTransparency = 0.2
+	sidebarDivider.BorderSizePixel = 0
+	sidebarDivider.Parent = sidebar
+	makeGradient(
+		sidebarDivider,
+		ColorSequence.new({
+			ColorSequenceKeypoint.new(0, THEME.Accent),
+			ColorSequenceKeypoint.new(0.45, THEME.StrokeMuted),
+			ColorSequenceKeypoint.new(1, THEME.WindowBg),
+		}),
+		90
+	)
+
+	local navHeader = Instance.new("TextLabel")
+	navHeader.Active = false
+	navHeader.BackgroundTransparency = 1
+	navHeader.Position = UDim2.fromOffset(14, 10)
+	navHeader.Size = UDim2.new(1, -24, 0, 14)
+	navHeader.Font = Enum.Font.GothamBold
+	navHeader.Text = "NAVIGATION"
+	navHeader.TextColor3 = THEME.MutedText
+	navHeader.TextSize = 10
+	navHeader.TextXAlignment = Enum.TextXAlignment.Left
+	navHeader.Parent = sidebar
+
+	local tabList = Instance.new("ScrollingFrame")
+	tabList.Name = "TabList"
+	tabList.Active = true
+	tabList.Position = UDim2.fromOffset(0, 26)
+	tabList.Size = UDim2.new(1, -1, 1, -56)
+	tabList.BackgroundTransparency = 1
+	tabList.BorderSizePixel = 0
+	tabList.ScrollBarThickness = 2
+	tabList.ScrollBarImageColor3 = THEME.AccentLight
+	tabList.ScrollBarImageTransparency = 0.55
+	tabList.ScrollingDirection = Enum.ScrollingDirection.Y
+	tabList.CanvasSize = UDim2.new()
+	tabList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	tabList.Parent = sidebar
+	makePadding(tabList, 4, 8, 8, 8)
+
+	local tabLayout = Instance.new("UIListLayout")
+	tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	tabLayout.Padding = UDim.new(0, 6)
+	tabLayout.Parent = tabList
+
+	-- Subtle bottom sidebar footer badge
+	local sideFooter = Instance.new("Frame")
+	sideFooter.Active = false
+	sideFooter.AnchorPoint = Vector2.new(0, 1)
+	sideFooter.Position = UDim2.new(0, 8, 1, -8)
+	sideFooter.Size = UDim2.new(1, -17, 0, 22)
+	sideFooter.BackgroundColor3 = THEME.WindowBg
+	sideFooter.BackgroundTransparency = 0.35
+	sideFooter.BorderSizePixel = 0
+	sideFooter.Parent = sidebar
+	makeCorner(sideFooter, 6)
+	makeStroke(sideFooter, THEME.StrokeMuted, 1, 0.55)
+
+	local sideFooterText = Instance.new("TextLabel")
+	sideFooterText.Active = false
+	sideFooterText.BackgroundTransparency = 1
+	sideFooterText.Size = UDim2.fromScale(1, 1)
+	sideFooterText.Font = Enum.Font.GothamSemibold
+	sideFooterText.Text = "ZEROSNOW • PVE"
+	sideFooterText.TextColor3 = THEME.MutedText
+	sideFooterText.TextSize = 10
+	sideFooterText.Parent = sideFooter
+
+	-- Content Pages Holder
+	local pagesHolder = Instance.new("Frame")
+	pagesHolder.Name = "Pages"
+	pagesHolder.Active = false
+	pagesHolder.Position = UDim2.fromOffset(SIDEBAR_W, 0)
+	pagesHolder.Size = UDim2.new(1, -SIDEBAR_W, 1, 0)
+	pagesHolder.BackgroundTransparency = 1
+	pagesHolder.Parent = bodyFrame
+
+	-- Dragging logic for MainWindow (6px deadzone, UIScale compensation, header button exclusion, viewport clamp)
+	do
+		local dragInput: InputObject? = nil
+		local dragStart: Vector3 = Vector3.zero
+		local startOffsetX = 0
+		local startOffsetY = 0
+		local dragMoved = false
+
+		local function isInHeaderBtn(pos: Vector3): boolean
+			for _, btn in ipairs({ closeBtn, minimizeBtn }) do
+				local ap = btn.AbsolutePosition
+				local as = btn.AbsoluteSize
+				if pos.X >= ap.X - 2 and pos.X <= ap.X + as.X + 2 and pos.Y >= ap.Y - 2 and pos.Y <= ap.Y + as.Y + 2 then
+					return true
+				end
+			end
+			return false
+		end
+
+		track(topbar.InputBegan:Connect(function(input: InputObject)
+			if isPinned or os.clock() < syntheticClickBlockedUntil then
+				return
+			end
+			if not dragInput and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+				if isInHeaderBtn(input.Position) then
+					return
+				end
+				dragInput = input
+				dragMoved = false
+				dragStart = input.Position
+				startOffsetX = mainFrame.Position.X.Offset
+				startOffsetY = mainFrame.Position.Y.Offset
+			end
+		end))
+
+		track(UserInputService.InputChanged:Connect(function(input: InputObject)
+			if not dragInput then
+				return
+			end
+			if isPinned then
+				dragInput = nil
+				return
+			end
+			if dragInput.UserInputType == Enum.UserInputType.MouseButton1 and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+				dragInput = nil
+				return
+			end
+			local isMatch = (dragInput.UserInputType == Enum.UserInputType.Touch and input == dragInput)
+				or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+			if not isMatch then
+				return
+			end
+			local delta = input.Position - dragStart
+			if not dragMoved then
+				if delta.Magnitude < 6 then
+					return
+				end
+				dragMoved = true
+			end
+			applyClampedMainPosition(startOffsetX + delta.X, startOffsetY + delta.Y)
+		end))
+
+		track(UserInputService.InputEnded:Connect(function(input: InputObject)
+			if not dragInput then
+				return
+			end
+			if input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1) then
+				dragInput = nil
+				local curPos = mainFrame.Position
+				applyClampedMainPosition(curPos.X.Offset, curPos.Y.Offset)
+			end
+		end))
+
+		track(UserInputService.WindowFocusReleased:Connect(function()
+			dragInput = nil
+		end))
+	end
+
+	local activeTabName = ""
+	local onTabChangedCb: ((string) -> ())? = nil
+	local activeDropdownClose: (() -> ())? = nil
+	local scrollMovedAt: { [ScrollingFrame]: number } = {}
+	local trackedScrollers: { [ScrollingFrame]: boolean } = {}
+
+	local function watchScroller(sf: ScrollingFrame?)
+		if not sf or trackedScrollers[sf] then
+			return
+		end
+		trackedScrollers[sf] = true
+		local lastPos = sf.CanvasPosition
+		track(sf:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+			local curPos = sf.CanvasPosition
+			if math.abs(curPos.Y - lastPos.Y) >= 2 or math.abs(curPos.X - lastPos.X) >= 2 then
+				scrollMovedAt[sf] = os.clock()
+			end
+			lastPos = curPos
+		end))
+	end
+
+	-- Tap vs Scroll Guard: blocks accidental clicks/selections while swiping or scrolling through menus
+	local function bindScrollSafeTap(btn: GuiButton, scrollers: { ScrollingFrame }?, onTap: () -> ())
+		if scrollers then
+			for _, sf in ipairs(scrollers) do
+				watchScroller(sf)
+			end
+		end
+
+		local pressInput: InputObject? = nil
+		local pressStart = Vector3.zero
+		local pressMoved = false
+		local blockedUntil = 0
+		local lastFiredAt = 0
+		local snapY: { [ScrollingFrame]: number } = {}
+
+		local function snapshotCanvas()
+			if not scrollers then
+				return
+			end
+			for _, sf in ipairs(scrollers) do
+				snapY[sf] = sf.CanvasPosition.Y
+			end
+		end
+
+		local function didAnyScrollerMove(): boolean
+			if not scrollers then
+				return false
+			end
+			local now = os.clock()
+			for _, sf in ipairs(scrollers) do
+				if now - (scrollMovedAt[sf] or 0) < 0.18 then
+					return true
+				end
+				local prevY = snapY[sf]
+				if prevY ~= nil and math.abs(sf.CanvasPosition.Y - prevY) > 4 then
+					return true
+				end
+			end
+			return false
+		end
+
+		track(btn.InputBegan:Connect(function(input: InputObject)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				pressInput = input
+				pressStart = input.Position
+				pressMoved = false
+				snapshotCanvas()
+			end
+		end))
+
+		track(UserInputService.InputChanged:Connect(function(input: InputObject)
+			if not pressInput then
+				return
+			end
+			if pressInput.UserInputType == Enum.UserInputType.MouseButton1 and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+				pressInput = nil
+				return
+			end
+			local isMatch = (pressInput.UserInputType == Enum.UserInputType.Touch and input == pressInput)
+				or (pressInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+			if not isMatch then
+				return
+			end
+			if (input.Position - pressStart).Magnitude > 8 or didAnyScrollerMove() then
+				pressMoved = true
+				blockedUntil = os.clock() + 0.24
+			end
+		end))
+
+		track(UserInputService.InputEnded:Connect(function(input: InputObject)
+			if not pressInput then
+				return
+			end
+			if input == pressInput or (pressInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1) then
+				if (input.Position - pressStart).Magnitude > 8 or didAnyScrollerMove() then
+					pressMoved = true
+					blockedUntil = os.clock() + 0.24
+				end
+				pressInput = nil
+			end
+		end))
+
+		track(btn.Activated:Connect(function()
+			local now = os.clock()
+			if now < syntheticClickBlockedUntil or pressMoved or now < blockedUntil or didAnyScrollerMove() then
+				pressMoved = false
+				return
+			end
+			if now - lastFiredAt < 0.06 then
+				return
+			end
+			lastFiredAt = now
+			onTap()
+		end))
+	end
+
+	watchScroller(tabList)
+	local Window = {}
+
+	-- Drag + click logic for TogglePill
+	do
+		local pillInput: InputObject? = nil
+		local pillDragMoved = false
+		local pillDragStart: Vector3 = Vector3.zero
+		local pillStartX = 14
+		local pillStartY = 100
+
+		local function clampPill(x: number, y: number): (number, number)
+			local vp = getViewportSize()
+			return math.clamp(math.round(x), 6, math.max(6, vp.X - 64)), math.clamp(math.round(y), 6, math.max(6, vp.Y - 64))
+		end
+
+		track(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			if destroyed then
+				return
+			end
+			local nx, ny = clampPill(togglePill.Position.X.Offset, togglePill.Position.Y.Offset)
+			togglePill.Position = UDim2.fromOffset(nx, ny)
+		end))
+
+		track(togglePill.InputBegan:Connect(function(input: InputObject)
+			if os.clock() < syntheticClickBlockedUntil then
+				return
+			end
+			if input.UserInputType == Enum.UserInputType.MouseButton2 then
+				Window:SetVisible(true)
+				Window:Center()
+				return
+			end
+			if not pillInput and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+				pillInput = input
+				pillDragMoved = false
+				pillDragStart = input.Position
+				pillStartX = togglePill.Position.X.Offset
+				pillStartY = togglePill.Position.Y.Offset
+			end
+		end))
+
+		track(UserInputService.InputChanged:Connect(function(input: InputObject)
+			if not pillInput then
+				return
+			end
+			if pillInput.UserInputType == Enum.UserInputType.MouseButton1 and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+				pillInput = nil
+				return
+			end
+			local isMatch = (pillInput.UserInputType == Enum.UserInputType.Touch and input == pillInput)
+				or (pillInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+			if not isMatch then
+				return
+			end
+			local delta = input.Position - pillDragStart
+			if delta.Magnitude > 6 then
+				pillDragMoved = true
+			end
+			if pillDragMoved then
+				local nx, ny = clampPill(pillStartX + delta.X, pillStartY + delta.Y)
+				togglePill.Position = UDim2.fromOffset(nx, ny)
+			end
+		end))
+
+		track(UserInputService.InputEnded:Connect(function(input: InputObject)
+			if not pillInput then
+				return
+			end
+			if input == pillInput or (pillInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1) then
+				pillInput = nil
+			end
+		end))
+
+		track(UserInputService.WindowFocusReleased:Connect(function()
+			pillInput = nil
+		end))
+
+		track(togglePill.Activated:Connect(function()
+			if pillDragMoved or os.clock() < syntheticClickBlockedUntil then
+				return
+			end
+			Window:SetVisible(true)
+		end))
+	end
+
+	-- Window methods
+
 	function Window:IsVisible(): boolean
-		return not windWin.Closed and not windWin.Destroyed
+		return (not destroyed) and isVisible
 	end
 
 	function Window:IsMinimized(): boolean
-		return windWin.Closed == true
+		return isMinimized
+	end
+
+	function Window:IsPinned(): boolean
+		return false
+	end
+
+	function Window:SetPinned(_pinned: boolean)
+		isPinned = false
+	end
+
+	function Window:OnPinChanged(_cb: (boolean) -> ())
 	end
 
 	function Window:Center()
-		if type(windWin.SetToTheCenter) == "function" then
-			pcall(function() windWin:SetToTheCenter() end)
+		if not destroyed then
+			centerWindow()
 		end
 	end
 
 	function Window:GetActiveTabName(): string
-		local idx = windWin.TabModule and windWin.TabModule.SelectedTab or windWin.CurrentTab or 1
-		return tabIndexToName[idx] or ""
+		return activeTabName
+	end
+
+	function Window:GetToggleKey(): Enum.KeyCode
+		return toggleKey
 	end
 
 	function Window:SetToggleKey(newKey: Enum.KeyCode)
-		if typeof(newKey) == "EnumItem" then
-			if type(windWin.SetToggleKey) == "function" then
-				pcall(function() windWin:SetToggleKey(newKey) end)
-			else
-				windWin.ToggleKey = newKey
-			end
+		if typeof(newKey) == "EnumItem" and newKey.EnumType == Enum.KeyCode then
+			toggleKey = newKey
 		end
 	end
 
 	function Window:OnTabChanged(cb: (string) -> ())
-		if type(cb) == "function" then
-			table.insert(tabChangedCallbacks, cb)
-		end
+		onTabChangedCb = cb
 	end
 
 	function Window:SetVisible(visible: boolean)
-		pcall(function()
-			if visible then
-				if windWin.Closed then
-					windWin:Open()
-				end
-			else
-				if not windWin.Closed then
-					windWin:Close()
-				end
+		if destroyed then
+			return
+		end
+		isVisible = visible
+		mainFrame.Visible = visible
+		togglePill.Visible = not visible
+		if visible then
+			local curPos = mainFrame.Position
+			local x, y = clampPosition(curPos.X.Offset, curPos.Y.Offset)
+			mainFrame.Position = UDim2.fromOffset(x, y)
+			if onTabChangedCb and activeTabName ~= "" then
+				task.defer(onTabChangedCb, activeTabName)
 			end
-		end)
+		elseif activeDropdownClose then
+			activeDropdownClose()
+		end
+	end
+
+	function Window:IsIsolationHidden(): boolean
+		return isolationHidden
+	end
+
+	-- Keeps the Menu visible even during ResearchLab minigames while guarding against synthetic clicks
+	function Window:SetIsolationHidden(hidden: boolean)
+		if destroyed then
+			return
+		end
+		isolationHidden = (hidden == true)
+		if not screenGui.Enabled then
+			screenGui.Enabled = true
+		end
+		mainFrame.Visible = isVisible
+		togglePill.Visible = not isVisible
+	end
+
+	function Window:SetSyntheticClickBlock(durationOrFalse: any)
+		if durationOrFalse == false or durationOrFalse == nil then
+			syntheticClickBlockedUntil = 0
+		else
+			local dur = ((type(durationOrFalse) == "number") and (durationOrFalse) or (0.08))
+			syntheticClickBlockedUntil = math.max(syntheticClickBlockedUntil, os.clock() + dur)
+		end
+	end
+
+	function Window:IsPointInMenu(x: number, y: number): boolean
+		if destroyed or not screenGui.Enabled then
+			return false
+		end
+		local target: GuiObject? = (isVisible and mainFrame.Visible and mainFrame) or (togglePill.Visible and togglePill) or nil
+		if not target then
+			return false
+		end
+		local ap = target.AbsolutePosition
+		local as = target.AbsoluteSize
+		return x >= ap.X and x <= ap.X + as.X and y >= ap.Y and y <= ap.Y + as.Y
 	end
 
 	function Window:SetMinimized(minimized: boolean)
-		Window:SetVisible(not minimized)
+		if destroyed then
+			return
+		end
+		isMinimized = minimized
+		minimizeBtn.Text = ((minimized) and ("+") or ("−"))
+		currentWindowH = ((minimized) and (TOPBAR_H) or (WINDOW_H))
+		bodyFrame.Visible = not minimized
+		if minimized and activeDropdownClose then
+			activeDropdownClose()
+		end
+		local curPos = mainFrame.Position
+		applyClampedMainPosition(curPos.X.Offset, curPos.Y.Offset, currentWindowH)
+		tween(mainFrame, TWEEN_FAST, { Size = UDim2.fromOffset(WINDOW_W, currentWindowH) })
+		if not minimized and onTabChangedCb and activeTabName ~= "" then
+			task.defer(onTabChangedCb, activeTabName)
+		end
 	end
 
-	function Window:Notify(notifyCfg: {
-		Title: string?,
-		Content: string?,
-		Duration: number?,
-		Color: Color3?,
-		Icon: string?,
-	})
-		notifyCfg = notifyCfg or {}
-		pcall(function()
-			windUI:Notify({
-				Title = tostring(notifyCfg.Title or winTitle),
-				Content = tostring(notifyCfg.Content or ""),
-				Duration = tonumber(notifyCfg.Duration) or 3,
-				Icon = notifyCfg.Icon or displayIcon,
-				IconThemed = false,
-			})
+	function Window:Notify(notifyCfg)
+		if destroyed then
+			return
+		end
+		local title = notifyCfg.Title or "ZeroSnowPVE"
+		local content = notifyCfg.Content or ""
+		local duration = notifyCfg.Duration or 3.2
+		local accent = notifyCfg.Color or THEME.Accent
+
+		local existingToasts = 0
+		for _, ch in ipairs(notifyContainer:GetChildren()) do
+			if ch:IsA("Frame") then
+				existingToasts += 1
+			end
+		end
+		if existingToasts >= 3 then
+			for _, ch in ipairs(notifyContainer:GetChildren()) do
+				if ch:IsA("Frame") then
+					ch:Destroy()
+					break
+				end
+			end
+		end
+
+		local card = Instance.new("Frame")
+		card.Active = false
+		card.Size = UDim2.new(1, 0, 0, 64)
+		card.BackgroundColor3 = THEME.TopbarBg
+		card.BackgroundTransparency = 1
+		card.BorderSizePixel = 0
+		card.Parent = notifyContainer
+		makeCorner(card, 10)
+		makeGradient(
+			card,
+			ColorSequence.new({
+				ColorSequenceKeypoint.new(0, THEME.TopbarSheen),
+				ColorSequenceKeypoint.new(1, THEME.WindowBg),
+			}),
+			120
+		)
+		local stroke = makeStroke(card, accent, 1.2, 1)
+
+		local strip = Instance.new("Frame")
+		strip.Active = false
+		strip.Size = UDim2.new(0, 3, 1, -16)
+		strip.Position = UDim2.fromOffset(9, 8)
+		strip.BackgroundColor3 = accent
+		strip.BackgroundTransparency = 1
+		strip.BorderSizePixel = 0
+		strip.Parent = card
+		makeCorner(strip, 99)
+
+		local nTitle = Instance.new("TextLabel")
+		nTitle.Active = false
+		nTitle.BackgroundTransparency = 1
+		nTitle.Position = UDim2.fromOffset(20, 9)
+		nTitle.Size = UDim2.new(1, -28, 0, 17)
+		nTitle.Font = Enum.Font.GothamBold
+		nTitle.Text = title
+		nTitle.TextColor3 = THEME.Text
+		nTitle.TextTransparency = 1
+		nTitle.TextSize = 13
+		nTitle.TextXAlignment = Enum.TextXAlignment.Left
+		nTitle.TextTruncate = Enum.TextTruncate.AtEnd
+		nTitle.Parent = card
+
+		local nBody = Instance.new("TextLabel")
+		nBody.Active = false
+		nBody.BackgroundTransparency = 1
+		nBody.Position = UDim2.fromOffset(20, 28)
+		nBody.Size = UDim2.new(1, -28, 0, 28)
+		nBody.Font = Enum.Font.Gotham
+		nBody.Text = content
+		nBody.TextColor3 = THEME.SubText
+		nBody.TextTransparency = 1
+		nBody.TextSize = 12
+		nBody.TextWrapped = true
+		nBody.TextXAlignment = Enum.TextXAlignment.Left
+		nBody.TextYAlignment = Enum.TextYAlignment.Top
+		nBody.Parent = card
+
+		tween(card, TWEEN_MED, { BackgroundTransparency = 0.04 })
+		tween(stroke, TWEEN_MED, { Transparency = 0.28 })
+		tween(strip, TWEEN_MED, { BackgroundTransparency = 0 })
+		tween(nTitle, TWEEN_MED, { TextTransparency = 0 })
+		tween(nBody, TWEEN_MED, { TextTransparency = 0 })
+
+		task.delay(duration, function()
+			if not card.Parent then
+				return
+			end
+			tween(card, TWEEN_FAST, { BackgroundTransparency = 1 })
+			tween(stroke, TWEEN_FAST, { Transparency = 1 })
+			tween(strip, TWEEN_FAST, { BackgroundTransparency = 1 })
+			tween(nTitle, TWEEN_FAST, { TextTransparency = 1 })
+			local fadeOut = tween(nBody, TWEEN_FAST, { TextTransparency = 1 })
+			if fadeOut then
+				fadeOut.Completed:Wait()
+			end
+			if card.Parent then
+				card:Destroy()
+			end
 		end)
 	end
 
 	function Window:Destroy()
-		table.clear(tabChangedCallbacks)
-		pcall(function()
-			if type(windWin.Destroy) == "function" then
-				windWin:Destroy()
+		if destroyed then
+			return
+		end
+		destroyed = true
+		for _, conn in ipairs(connections) do
+			conn:Disconnect()
+		end
+		table.clear(connections)
+		if screenGui.Parent then
+			screenGui:Destroy()
+		end
+	end
+
+	track(minimizeBtn.Activated:Connect(function()
+		if os.clock() < syntheticClickBlockedUntil then
+			return
+		end
+		Window:SetMinimized(not isMinimized)
+	end))
+
+	track(closeBtn.Activated:Connect(function()
+		if os.clock() < syntheticClickBlockedUntil then
+			return
+		end
+		Window:SetVisible(false)
+		Window:Notify({
+			Title = windowTitle,
+			Content = ("Menu hidden. Press %s or tap the ZeroSnow icon to reopen."):format(toggleKey.Name),
+			Duration = 3,
+		})
+	end))
+
+	track(UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessedEvent: boolean)
+		if gameProcessedEvent then
+			return
+		end
+		if input.KeyCode == toggleKey then
+			Window:SetVisible(not isVisible)
+		end
+	end))
+
+	local tabs: { { name: string, button: TextButton, label: TextLabel, stroke: UIStroke, grad: UIGradient, indicator: Frame, page: ScrollingFrame, syncCanvas: () -> () } } = {}
+	local tabOrder = 0
+
+	local function selectTab(targetPage: ScrollingFrame)
+		if activeDropdownClose then
+			activeDropdownClose()
+		end
+		for _, item in ipairs(tabs) do
+			local wasVisible = item.page.Visible
+			local active = (item.page == targetPage)
+			if active then
+				activeTabName = item.name
 			end
-		end)
-		cachedWindUI = nil
-	end
-
-	function Window:GetWindWindow(): any
-		return windWin
-	end
-
-	function Window:GetButtonHandleForFrame(inst: Instance?): any
-		return inst and buttonHandlesByFrame[inst] or nil
+			if wasVisible ~= active then
+				item.page.Visible = active
+				item.grad.Enabled = active
+				item.label.Font = ((active) and (Enum.Font.GothamBold) or (Enum.Font.GothamSemibold))
+				tween(item.button, TWEEN_FAST, {
+					BackgroundColor3 = ((active) and (THEME.CardActive) or (THEME.SidebarBg)),
+					BackgroundTransparency = ((active) and (0) or (1)),
+				})
+				tween(item.label, TWEEN_FAST, {
+					TextColor3 = ((active) and (THEME.Text) or (THEME.SubText)),
+				})
+				tween(item.stroke, TWEEN_FAST, {
+					Transparency = ((active) and (0.5) or (1)),
+				})
+				tween(item.indicator, TWEEN_FAST, {
+					BackgroundTransparency = ((active) and (0) or (1)),
+				})
+			end
+			if active and item.syncCanvas then
+				item.syncCanvas()
+				task.defer(item.syncCanvas)
+			end
+		end
+		if onTabChangedCb and activeTabName ~= "" then
+			task.spawn(onTabChangedCb, activeTabName)
+		end
 	end
 
 	function Window:CreateTab(tabName: string)
-		nextTabIdx = nextTabIdx + 1
-		local myIdx = nextTabIdx
-		tabIndexToName[myIdx] = tabName
+		tabOrder += 1
 
-		local windTab = windWin:Tab({
-			Title = tabName,
-			Icon = TAB_ICONS[tabName] or DEFAULT_ICON,
-			Locked = false,
-		})
+		local tabBtn = Instance.new("TextButton")
+		tabBtn.Name = "Tab_" .. tabName
+		tabBtn.Active = true
+		tabBtn.Size = UDim2.new(1, 0, 0, 36)
+		tabBtn.LayoutOrder = tabOrder
+		tabBtn.BackgroundColor3 = THEME.SidebarBg
+		tabBtn.BackgroundTransparency = 1
+		tabBtn.BorderSizePixel = 0
+		tabBtn.Text = ""
+		tabBtn.AutoButtonColor = false
+		tabBtn.Parent = tabList
+		makeCorner(tabBtn, 8)
+		local tabStroke = makeStroke(tabBtn, THEME.Accent, 1, 1)
+		local tabGrad = makeGradient(
+			tabBtn,
+			ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(24, 52, 88)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 26, 46)),
+			}),
+			0
+		)
+		tabGrad.Enabled = false
 
-		if myIdx == 1 then
-			pcall(function()
-				windWin:SelectTab(1)
-			end)
+		local tabLabel = Instance.new("TextLabel")
+		tabLabel.Name = "TabLabel"
+		tabLabel.Active = false
+		tabLabel.BackgroundTransparency = 1
+		tabLabel.Position = UDim2.fromOffset(14, 0)
+		tabLabel.Size = UDim2.new(1, -20, 1, 0)
+		tabLabel.Font = Enum.Font.GothamSemibold
+		tabLabel.Text = tabName
+		tabLabel.TextSize = 12
+		tabLabel.TextColor3 = THEME.SubText
+		tabLabel.TextXAlignment = Enum.TextXAlignment.Left
+		tabLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		tabLabel.ZIndex = tabBtn.ZIndex + 1
+		tabLabel.Parent = tabBtn
+
+		local indicator = Instance.new("Frame")
+		indicator.Active = false
+		indicator.Size = UDim2.fromOffset(3, 18)
+		indicator.Position = UDim2.new(0, 4, 0.5, -9)
+		indicator.BackgroundColor3 = THEME.Accent
+		indicator.BackgroundTransparency = 1
+		indicator.BorderSizePixel = 0
+		indicator.Parent = tabBtn
+		makeCorner(indicator, 99)
+		makeGradient(
+			indicator,
+			ColorSequence.new({
+				ColorSequenceKeypoint.new(0, THEME.AccentFrost),
+				ColorSequenceKeypoint.new(1, THEME.Accent),
+			}),
+			90
+		)
+
+		if not isTouchOnly then
+			track(tabBtn.MouseEnter:Connect(function()
+				if activeTabName ~= tabName then
+					tween(tabBtn, TWEEN_FAST, { BackgroundColor3 = THEME.CardBg, BackgroundTransparency = 0.25 })
+					tween(tabLabel, TWEEN_FAST, { TextColor3 = THEME.Text })
+				end
+			end))
+			track(tabBtn.MouseLeave:Connect(function()
+				if activeTabName ~= tabName then
+					tween(tabBtn, TWEEN_FAST, { BackgroundColor3 = THEME.SidebarBg, BackgroundTransparency = 1 })
+					tween(tabLabel, TWEEN_FAST, { TextColor3 = THEME.SubText })
+				end
+			end))
 		end
 
-		local currentSection: any = nil
-		local function getTargetParent(): any
-			return currentSection or windTab
+		local page = Instance.new("ScrollingFrame")
+		page.Name = "Page_" .. tabName
+		page.Active = true
+		page.Size = UDim2.fromScale(1, 1)
+		page.BackgroundTransparency = 1
+		page.BorderSizePixel = 0
+		page.ScrollBarThickness = 3
+		page.ScrollBarImageColor3 = THEME.AccentLight
+		page.ScrollBarImageTransparency = 0.45
+		page.CanvasSize = UDim2.new()
+		page.AutomaticCanvasSize = Enum.AutomaticSize.None
+		page.ScrollingDirection = Enum.ScrollingDirection.Y
+		page.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
+		page.ScrollingEnabled = true
+		page.Visible = false
+		page.Parent = pagesHolder
+		makePadding(page, 14, 18, 14, 16)
+		watchScroller(page)
+
+		local pageLayout = Instance.new("UIListLayout")
+		pageLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		pageLayout.Padding = UDim.new(0, 8)
+		pageLayout.Parent = page
+
+		local function syncPageCanvas()
+			local sc = math.max(0.1, uiScale.Scale)
+			page.CanvasSize = UDim2.fromOffset(0, math.ceil(pageLayout.AbsoluteContentSize.Y / sc) + 32)
+		end
+		table.insert(pageSyncFns, syncPageCanvas)
+		track(pageLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas))
+		task.defer(syncPageCanvas)
+
+		local scrollLockCount = 0
+		local function setScrollLock(locked: boolean)
+			scrollLockCount = math.max(0, scrollLockCount + (((locked) and (1) or (-1))))
+			page.ScrollingEnabled = (scrollLockCount == 0)
+		end
+
+		table.insert(tabs, {
+			name = tabName,
+			button = tabBtn,
+			label = tabLabel,
+			stroke = tabStroke,
+			grad = tabGrad,
+			indicator = indicator,
+			page = page,
+			syncCanvas = syncPageCanvas,
+		})
+
+		bindScrollSafeTap(tabBtn, { tabList }, function()
+			selectTab(page)
+		end)
+
+		if #tabs == 1 then
+			selectTab(page)
+		end
+
+		local elemOrder = 0
+		local function nextOrder(): number
+			elemOrder += 1
+			return elemOrder
 		end
 
 		local Tab = {}
 
 		function Tab:CreateSection(sectionTitle: string)
-			local okSec, sec = pcall(function()
-				return windTab:Section({
-					Title = tostring(sectionTitle or "Section"),
-					Opened = true,
-					Box = true,
+			local secRow = Instance.new("Frame")
+			secRow.Active = false
+			secRow.Size = UDim2.new(1, 0, 0, 26)
+			secRow.LayoutOrder = nextOrder()
+			secRow.BackgroundTransparency = 1
+			secRow.Parent = page
+
+			local pip = Instance.new("Frame")
+			pip.Active = false
+			pip.Size = UDim2.fromOffset(3, 12)
+			pip.Position = UDim2.fromOffset(0, 7)
+			pip.BackgroundColor3 = THEME.Accent
+			pip.BorderSizePixel = 0
+			pip.Parent = secRow
+			makeCorner(pip, 99)
+			makeGradient(
+				pip,
+				ColorSequence.new({
+					ColorSequenceKeypoint.new(0, THEME.AccentFrost),
+					ColorSequenceKeypoint.new(1, THEME.Accent),
+				}),
+				90
+			)
+
+			local label = Instance.new("TextLabel")
+			label.Active = false
+			label.Size = UDim2.new(1, -10, 0, 18)
+			label.Position = UDim2.fromOffset(9, 4)
+			label.BackgroundTransparency = 1
+			label.Font = Enum.Font.GothamBold
+			label.Text = string.upper(sectionTitle)
+			label.TextColor3 = THEME.AccentLight
+			label.TextSize = 11
+			label.TextXAlignment = Enum.TextXAlignment.Left
+			label.Parent = secRow
+
+			local line = Instance.new("Frame")
+			line.Active = false
+			line.Size = UDim2.new(1, 0, 0, 1)
+			line.Position = UDim2.new(0, 0, 1, -1)
+			line.BackgroundColor3 = THEME.Accent
+			line.BackgroundTransparency = 0.55
+			line.BorderSizePixel = 0
+			line.Parent = secRow
+			makeGradient(
+				line,
+				ColorSequence.new({
+					ColorSequenceKeypoint.new(0, THEME.AccentLight),
+					ColorSequenceKeypoint.new(0.45, THEME.StrokeMuted),
+					ColorSequenceKeypoint.new(1, THEME.WindowBg),
+				}),
+				0,
+				NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 0.1),
+					NumberSequenceKeypoint.new(0.65, 0.5),
+					NumberSequenceKeypoint.new(1, 1),
 				})
-			end)
-			if okSec and sec then
-				currentSection = sec
-				return sec
-			end
-			currentSection = nil
-			return windTab
+			)
+			return secRow
 		end
 
-		function Tab:CreateParagraph(paraCfg: {
-			Title: string?,
-			Content: string?,
-			FixedHeight: number?,
-			MinHeight: number?,
-			AccentColor: Color3?,
-			Image: string?,
-			ImageSize: number?,
-		})
-			paraCfg = paraCfg or {}
-			local curTitle = tostring(paraCfg.Title or "")
-			local curContent = tostring(paraCfg.Content or " ")
-			local imgVal = (type(paraCfg.Image) == "string" and paraCfg.Image ~= "") and paraCfg.Image or nil
-			local elem = getTargetParent():Paragraph({
-				Title = (curTitle ~= "" and curTitle) or "Info",
-				Desc = curContent,
-				Image = imgVal,
-				ImageSize = paraCfg.ImageSize or 30,
-				IconThemed = false,
-			})
+		function Tab:CreateParagraph(paraCfg: { Title: string?, Content: string?, FixedHeight: number?, MinHeight: number?, AccentColor: Color3? })
+			local fixedH = paraCfg.FixedHeight
+			local isFixed = fixedH ~= nil and fixedH > 0
+			local minH = paraCfg.MinHeight or 64
+			local accentCol = paraCfg.AccentColor or THEME.Accent
 
+			local card = Instance.new("Frame")
+			if isFixed then
+				card.Size = UDim2.new(1, 0, 0, fixedH :: number)
+				card.ClipsDescendants = true
+			else
+				card.Size = UDim2.new(1, 0, 0, minH)
+			end
+			card.AutomaticSize = Enum.AutomaticSize.None
+			card.Active = false
+			card.LayoutOrder = nextOrder()
+			card.BackgroundColor3 = THEME.CardBg
+			card.BorderSizePixel = 0
+			card.Parent = page
+			makeCorner(card, 10)
+			makeGradient(
+				card,
+				ColorSequence.new({
+					ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 31, 54)),
+					ColorSequenceKeypoint.new(1, THEME.CardBg),
+				}),
+				135
+			)
+			makeStroke(card, THEME.StrokeMuted, 1, 0.25)
+
+			local strip = Instance.new("Frame")
+			strip.Active = false
+			strip.Size = UDim2.new(0, 3, 1, -16)
+			strip.Position = UDim2.fromOffset(9, 8)
+			strip.BackgroundColor3 = accentCol
+			strip.BorderSizePixel = 0
+			strip.Parent = card
+			makeCorner(strip, 99)
+
+			local inner = Instance.new("Frame")
+			inner.Active = false
+			inner.Position = UDim2.fromOffset(20, 9)
+			inner.Size = UDim2.new(1, -30, 1, -18)
+			inner.AutomaticSize = Enum.AutomaticSize.None
+			inner.BackgroundTransparency = 1
+			inner.Parent = card
+
+			local pTitle = Instance.new("TextLabel")
+			pTitle.Active = false
+			pTitle.Position = UDim2.fromOffset(0, 0)
+			pTitle.Size = UDim2.new(1, 0, 0, 16)
+			pTitle.BackgroundTransparency = 1
+			pTitle.Font = Enum.Font.GothamBold
+			pTitle.Text = paraCfg.Title or ""
+			pTitle.TextColor3 = THEME.Text
+			pTitle.TextSize = 13
+			pTitle.TextXAlignment = Enum.TextXAlignment.Left
+			pTitle.TextTruncate = Enum.TextTruncate.AtEnd
+			pTitle.Parent = inner
+
+			local pBody = Instance.new("TextLabel")
+			pBody.Active = false
+			pBody.Position = UDim2.fromOffset(0, 19)
+			pBody.AutomaticSize = Enum.AutomaticSize.None
+			if isFixed then
+				pBody.Size = UDim2.new(1, 0, 1, -19)
+				pBody.TextTruncate = Enum.TextTruncate.AtEnd
+			else
+				pBody.Size = UDim2.new(1, 0, 0, 30)
+				pBody.TextTruncate = Enum.TextTruncate.None
+			end
+			pBody.BackgroundTransparency = 1
+			pBody.Font = Enum.Font.Gotham
+			pBody.Text = paraCfg.Content or ""
+			pBody.TextColor3 = THEME.SubText
+			pBody.TextSize = 12
+			pBody.TextWrapped = true
+			pBody.TextXAlignment = Enum.TextXAlignment.Left
+			pBody.TextYAlignment = Enum.TextYAlignment.Top
+			pBody.Parent = inner
+
+			local function updateParaHeight()
+				if isFixed or destroyed then
+					return
+				end
+				local sc = math.max(0.1, uiScale.Scale)
+				local unscaledW = (inner.AbsoluteSize.X > 60) and (math.floor(inner.AbsoluteSize.X / sc) - 4) or (WINDOW_W - SIDEBAR_W - 70)
+				local wrapW = math.max(180, unscaledW)
+				local okSz, sz = pcall(function()
+					return TextService:GetTextSize(pBody.Text, 12, Enum.Font.Gotham, Vector2.new(wrapW, 20000))
+				end)
+				local bodyH = 16
+				if okSz and typeof(sz) == "Vector2" then
+					bodyH = math.max(16, math.ceil(sz.Y) + 4)
+				else
+					local lineCount = 1
+					for _ in string.gmatch(tostring(pBody.Text or ""), "\n") do
+						lineCount += 1
+					end
+					bodyH = math.max(16, lineCount * 16 + 4)
+				end
+				pBody.Size = UDim2.new(1, 0, 0, bodyH)
+				card.Size = UDim2.new(1, 0, 0, math.max(minH, 9 + 19 + bodyH + 11))
+				syncPageCanvas()
+			end
+
+			if not isFixed then
+				table.insert(paraRefreshFns, updateParaHeight)
+				updateParaHeight()
+				task.defer(updateParaHeight)
+				track(page:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateParaHeight))
+			end
+
+			local lastTitle = paraCfg.Title or ""
+			local lastContent = paraCfg.Content or ""
 			local handle = {}
-			function handle:Set(newCfg: any)
-				if type(newCfg) == "table" then
-					if newCfg.Title ~= nil then
-						curTitle = tostring(newCfg.Title)
-						if elem.SetTitle then elem:SetTitle(curTitle) end
-					end
-					if newCfg.Content ~= nil then
-						curContent = tostring(newCfg.Content)
-						if elem.SetDesc then elem:SetDesc(curContent) end
-					end
-				elseif newCfg ~= nil then
-					curContent = tostring(newCfg)
-					if elem.SetDesc then elem:SetDesc(curContent) end
+			function handle:Set(newCfg: { Title: string?, Content: string? })
+				if newCfg.Title ~= nil and newCfg.Title ~= lastTitle then
+					lastTitle = newCfg.Title
+					pTitle.Text = newCfg.Title
 				end
-			end
-			function handle:Get(): { Title: string, Content: string }
-				return { Title = curTitle, Content = curContent }
+				if newCfg.Content ~= nil and newCfg.Content ~= lastContent then
+					lastContent = newCfg.Content
+					pBody.Text = newCfg.Content
+					if not isFixed then
+						updateParaHeight()
+					end
+				end
 			end
 			return handle
 		end
 
-		function Tab:CreateButton(btnCfg: {
-			Name: string?,
-			Text: string?,
-			Description: string?,
-			AccentColor: Color3?,
-			BadgeText: string?,
-			Callback: (() -> ())?,
-		})
-			btnCfg = btnCfg or {}
-			local label = tostring(btnCfg.Name or btnCfg.Text or "Button")
-			local elem = getTargetParent():Button({
-				Title = label,
-				Desc = btnCfg.Description,
-				Icon = inferActionIcon(label),
-				Color = btnCfg.AccentColor,
-				Locked = false,
-				Callback = btnCfg.Callback or function() end,
-			})
-			local handle = { Instance = elem and elem.ElementFrame }
-			function handle:SetTitle(newLabel: string)
-				if elem and elem.SetTitle then
-					elem:SetTitle(tostring(newLabel))
+		function Tab:CreateButton(btnCfg: { Name: string, Description: string?, AccentColor: Color3?, BadgeText: string?, Callback: (() -> ())? })
+			local hasDesc = btnCfg.Description ~= nil and btnCfg.Description ~= ""
+			local height = ((hasDesc) and (52) or (40))
+			local accentCol = btnCfg.AccentColor or THEME.Accent
+
+			local btn = Instance.new("TextButton")
+			btn.Size = UDim2.new(1, 0, 0, height)
+			btn.LayoutOrder = nextOrder()
+			btn.BackgroundColor3 = THEME.CardBg
+			btn.BorderSizePixel = 0
+			btn.Text = ""
+			btn.AutoButtonColor = false
+			btn.Parent = page
+			makeCorner(btn, 10)
+			local btnStroke = makeStroke(btn, ((btnCfg.AccentColor) and (accentCol) or (THEME.StrokeMuted)), 1, ((btnCfg.AccentColor) and (0.5) or (0.28)))
+
+			local lbl = Instance.new("TextLabel")
+			lbl.Active = false
+			lbl.BackgroundTransparency = 1
+			lbl.Position = UDim2.fromOffset(14, ((hasDesc) and (6) or (0)))
+			lbl.Size = UDim2.new(1, -84, 0, ((hasDesc) and (20) or (height)))
+			lbl.Font = Enum.Font.GothamSemibold
+			lbl.Text = btnCfg.Name
+			lbl.TextColor3 = THEME.Text
+			lbl.TextSize = 13
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			lbl.Parent = btn
+
+			if hasDesc then
+				local desc = Instance.new("TextLabel")
+				desc.Active = false
+				desc.BackgroundTransparency = 1
+				desc.Position = UDim2.fromOffset(14, 26)
+				desc.Size = UDim2.new(1, -84, 0, 18)
+				desc.Font = Enum.Font.Gotham
+				desc.Text = btnCfg.Description :: string
+				desc.TextColor3 = THEME.SubText
+				desc.TextSize = 11
+				desc.TextXAlignment = Enum.TextXAlignment.Left
+				desc.TextTruncate = Enum.TextTruncate.AtEnd
+				desc.Parent = btn
+			end
+
+			local badge = Instance.new("TextLabel")
+			badge.Active = false
+			badge.AnchorPoint = Vector2.new(1, 0.5)
+			badge.Position = UDim2.new(1, -12, 0.5, 0)
+			badge.Size = UDim2.fromOffset(58, 24)
+			badge.BackgroundColor3 = THEME.ControlBg
+			badge.Font = Enum.Font.GothamBold
+			badge.Text = btnCfg.BadgeText or "Run"
+			badge.TextColor3 = accentCol
+			badge.TextSize = 11
+			badge.Parent = btn
+			makeCorner(badge, 7)
+			makeStroke(badge, accentCol, 1, 0.58)
+
+			if not isTouchOnly then
+				track(btn.MouseEnter:Connect(function()
+					tween(btn, TWEEN_FAST, { BackgroundColor3 = THEME.CardHover })
+					tween(btnStroke, TWEEN_FAST, { Color = accentCol, Transparency = 0.25 })
+				end))
+				track(btn.MouseLeave:Connect(function()
+					tween(btn, TWEEN_FAST, { BackgroundColor3 = THEME.CardBg })
+					tween(btnStroke, TWEEN_FAST, {
+						Color = ((btnCfg.AccentColor) and (accentCol) or (THEME.StrokeMuted)),
+						Transparency = ((btnCfg.AccentColor) and (0.5) or (0.28)),
+					})
+				end))
+			end
+			bindScrollSafeTap(btn, { page }, function()
+				tween(badge, TWEEN_FAST, { BackgroundColor3 = accentCol, TextColor3 = THEME.WindowBg })
+				task.delay(0.16, function()
+					if badge.Parent then
+						tween(badge, TWEEN_FAST, { BackgroundColor3 = THEME.ControlBg, TextColor3 = accentCol })
+					end
+				end)
+				if btnCfg.Callback then
+					task.spawn(btnCfg.Callback)
 				end
-			end
-			function handle:SetText(newLabel: string)
-				handle:SetTitle(newLabel)
-			end
-			if elem and elem.ElementFrame then
-				buttonHandlesByFrame[elem.ElementFrame] = handle
-			end
-			return handle
+			end)
+
+			return btn
 		end
 
 		function Tab:CreateButtonRow(rowCfg: {
-			Columns: number?,
+			Buttons: { { Text: string, Color: Color3?, Callback: (() -> ())? } },
 			Height: number?,
-			Buttons: { { Text: string?, Name: string?, Description: string?, Color: Color3?, AccentColor: Color3?, Callback: (() -> ())? } },
 		})
-			rowCfg = rowCfg or {}
-			local parent = getTargetParent()
-			local rowObj = (type(parent.HStack) == "function" and parent:HStack()) or parent:Group()
-			for idx, bCfg in ipairs(rowCfg.Buttons or {}) do
-				local bTitle = tostring(bCfg.Text or bCfg.Name or ("Button " .. tostring(idx)))
-				local bElem = rowObj:Button({
-					Title = bTitle,
-					Desc = bCfg.Description,
-					Icon = inferActionIcon(bTitle),
-					Color = bCfg.Color or bCfg.AccentColor,
-					Locked = false,
-					Callback = bCfg.Callback or function() end,
-				})
-				if bElem and bElem.ElementFrame then
-					bElem.ElementFrame.Name = "Btn_" .. tostring(idx)
-					buttonHandlesByFrame[bElem.ElementFrame] = {
-						Instance = bElem.ElementFrame,
-						SetTitle = function(_self, txt: string)
-							if bElem.SetTitle then bElem:SetTitle(tostring(txt)) end
-						end,
-						SetText = function(_self, txt: string)
-							if bElem.SetTitle then bElem:SetTitle(tostring(txt)) end
-						end,
-					}
-				end
+			local items = rowCfg.Buttons or {}
+			local n = #items
+			if n <= 0 then
+				return nil
 			end
-			return rowObj and rowObj.ElementFrame
+			local rowH = rowCfg.Height or 36
+			local gap = 6
+
+			local rowFrame = Instance.new("Frame")
+			rowFrame.Name = "ButtonRow"
+			rowFrame.Active = false
+			rowFrame.Size = UDim2.new(1, 0, 0, rowH)
+			rowFrame.LayoutOrder = nextOrder()
+			rowFrame.BackgroundTransparency = 1
+			rowFrame.Parent = page
+
+			local btnScale = 1 / n
+			local gapTotal = gap * (n - 1)
+			local btnDeduction = gapTotal / n
+
+			for idx, bInfo in ipairs(items) do
+				local accent = bInfo.Color or THEME.Accent
+				local hasTint = bInfo.Color ~= nil
+				local baseBg = ((hasTint) and (THEME.TopbarBg) or (THEME.CardBg))
+
+				local b = Instance.new("TextButton")
+				b.Name = "Btn_" .. tostring(idx)
+				b.Size = UDim2.new(btnScale, -btnDeduction, 1, 0)
+				b.Position = UDim2.new((idx - 1) * btnScale, (idx - 1) * (gap - btnDeduction), 0, 0)
+				b.BackgroundColor3 = baseBg
+				b.BorderSizePixel = 0
+				b.Font = Enum.Font.GothamBold
+				b.Text = tostring(bInfo.Text or "Action")
+				b.TextColor3 = ((hasTint) and (accent) or (THEME.Text))
+				b.TextSize = 12
+				b.TextTruncate = Enum.TextTruncate.AtEnd
+				b.AutoButtonColor = false
+				b.Parent = rowFrame
+				makeCorner(b, 8)
+				makePadding(b, 0, 0, 6, 6)
+				makeStroke(b, ((hasTint) and (accent) or (THEME.StrokeMuted)), 1, ((hasTint) and (0.45) or (0.3)))
+
+				if not isTouchOnly then
+					track(b.MouseEnter:Connect(function()
+						tween(b, TWEEN_FAST, { BackgroundColor3 = THEME.CardHover })
+					end))
+					track(b.MouseLeave:Connect(function()
+						tween(b, TWEEN_FAST, { BackgroundColor3 = baseBg })
+					end))
+				end
+				bindScrollSafeTap(b, { page }, function()
+					tween(b, TWEEN_FAST, { BackgroundColor3 = accent, TextColor3 = THEME.WindowBg })
+					task.delay(0.14, function()
+						if b.Parent then
+							tween(b, TWEEN_FAST, { BackgroundColor3 = baseBg, TextColor3 = ((hasTint) and (accent) or (THEME.Text ))})
+						end
+					end)
+					if bInfo.Callback then
+						task.spawn(bInfo.Callback)
+					end
+				end)
+			end
+
+			return rowFrame
 		end
 
 		function Tab:CreateToggle(tglCfg: {
@@ -633,212 +2584,1047 @@ function ZeroSnowUILib:CreateWindow(cfg: {
 			CurrentValue: boolean?,
 			Callback: ((boolean) -> ())?,
 		})
-			tglCfg = tglCfg or { Name = "Toggle" }
-			local curVal = (tglCfg.CurrentValue == true)
-			local userCb = tglCfg.Callback
-			local wrapped, _, runMaybeSilent = makeSuppressibleCallback(function(v: boolean)
-				curVal = (v == true)
-				if type(userCb) == "function" then
-					userCb(curVal)
-				end
-			end, false)
+			local value = tglCfg.CurrentValue == true
+			local hasDesc = tglCfg.Description ~= nil and tglCfg.Description ~= ""
+			local height = ((hasDesc) and (54) or (40))
 
-			local elem = getTargetParent():Toggle({
-				Title = tostring(tglCfg.Name or "Toggle"),
-				Desc = tglCfg.Description,
-				Value = curVal,
-				Callback = wrapped,
-			})
+			local card = Instance.new("TextButton")
+			card.Size = UDim2.new(1, 0, 0, height)
+			card.LayoutOrder = nextOrder()
+			card.BackgroundColor3 = THEME.CardBg
+			card.BorderSizePixel = 0
+			card.Text = ""
+			card.AutoButtonColor = false
+			card.Parent = page
+			makeCorner(card, 10)
+			local cardStroke = makeStroke(card, ((value) and (THEME.Accent) or (THEME.StrokeMuted)), 1, ((value) and (0.48) or (0.28)))
+
+			local lbl = Instance.new("TextLabel")
+			lbl.Active = false
+			lbl.BackgroundTransparency = 1
+			lbl.Position = UDim2.fromOffset(14, ((hasDesc) and (7) or (0)))
+			lbl.Size = UDim2.new(1, -76, 0, ((hasDesc) and (20) or (height)))
+			lbl.Font = Enum.Font.GothamSemibold
+			lbl.Text = tglCfg.Name
+			lbl.TextColor3 = THEME.Text
+			lbl.TextSize = 13
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			lbl.Parent = card
+
+			if hasDesc then
+				local desc = Instance.new("TextLabel")
+				desc.Active = false
+				desc.BackgroundTransparency = 1
+				desc.Position = UDim2.fromOffset(14, 27)
+				desc.Size = UDim2.new(1, -76, 0, 18)
+				desc.Font = Enum.Font.Gotham
+				desc.Text = tglCfg.Description :: string
+				desc.TextColor3 = THEME.SubText
+				desc.TextSize = 11
+				desc.TextXAlignment = Enum.TextXAlignment.Left
+				desc.TextTruncate = Enum.TextTruncate.AtEnd
+				desc.Parent = card
+			end
+
+			local switchTrack = Instance.new("Frame")
+			switchTrack.Active = false
+			switchTrack.AnchorPoint = Vector2.new(1, 0.5)
+			switchTrack.Position = UDim2.new(1, -12, 0.5, 0)
+			switchTrack.Size = UDim2.fromOffset(44, 24)
+			switchTrack.BackgroundColor3 = ((value) and (THEME.Accent) or (THEME.ToggleOff))
+			switchTrack.BorderSizePixel = 0
+			switchTrack.Parent = card
+			makeCorner(switchTrack, 12)
+			local trackStroke = makeStroke(switchTrack, ((value) and (THEME.AccentFrost) or (THEME.StrokeMuted)), 1, ((value) and (0.35) or (0.3)))
+
+			local trackGrad = makeGradient(
+				switchTrack,
+				ColorSequence.new({
+					ColorSequenceKeypoint.new(0, THEME.AccentDark),
+					ColorSequenceKeypoint.new(1, THEME.Accent),
+				}),
+				0
+			)
+			trackGrad.Enabled = value
+
+			local knob = Instance.new("Frame")
+			knob.Active = false
+			knob.AnchorPoint = Vector2.new(0, 0.5)
+			knob.Position = ((value) and (UDim2.new(1, -21, 0.5, 0)) or (UDim2.new(0, 3, 0.5, 0)))
+			knob.Size = UDim2.fromOffset(18, 18)
+			knob.BackgroundColor3 = THEME.Knob
+			knob.BorderSizePixel = 0
+			knob.Parent = switchTrack
+			makeCorner(knob, 9)
+
+			local function render()
+				trackGrad.Enabled = value
+				tween(switchTrack, TWEEN_FAST, {
+					BackgroundColor3 = ((value) and (THEME.Accent) or (THEME.ToggleOff)),
+				})
+				tween(trackStroke, TWEEN_FAST, {
+					Color = ((value) and (THEME.AccentFrost) or (THEME.StrokeMuted)),
+					Transparency = ((value) and (0.35) or (0.3)),
+				})
+				tween(cardStroke, TWEEN_FAST, {
+					Color = ((value) and (THEME.Accent) or (THEME.StrokeMuted)),
+					Transparency = ((value) and (0.48) or (0.28)),
+				})
+				tween(knob, TWEEN_FAST, {
+					Position = ((value) and (UDim2.new(1, -21, 0.5, 0)) or (UDim2.new(0, 3, 0.5, 0))),
+				})
+			end
 
 			local handle = {}
 			function handle:Set(newVal: boolean, skipCallback: boolean?)
-				curVal = (newVal == true)
-				runMaybeSilent(skipCallback == true, function()
-					if elem and elem.Set then
-						elem:Set(curVal, not (skipCallback == true), lowEndModeEnabled)
-					end
-				end)
+				local nextBool = newVal == true
+				if value == nextBool then
+					return
+				end
+				value = nextBool
+				render()
+				if not skipCallback and tglCfg.Callback then
+					task.spawn(tglCfg.Callback, value)
+				end
 			end
+
 			function handle:Get(): boolean
-				return curVal
+				return value
 			end
+
+			if not isTouchOnly then
+				track(card.MouseEnter:Connect(function()
+					tween(card, TWEEN_FAST, { BackgroundColor3 = THEME.CardHover })
+				end))
+				track(card.MouseLeave:Connect(function()
+					tween(card, TWEEN_FAST, { BackgroundColor3 = THEME.CardBg })
+				end))
+			end
+			bindScrollSafeTap(card, { page }, function()
+				handle:Set(not value, false)
+			end)
+
 			return handle
 		end
 
 		function Tab:CreateSlider(sldCfg: {
 			Name: string,
-			Description: string?,
 			Range: { number },
 			Increment: number?,
 			Suffix: string?,
 			CurrentValue: number?,
 			Callback: ((number) -> ())?,
 		})
-			sldCfg = sldCfg or { Name = "Slider", Range = { 0, 100 } }
-			local rangeMin = tonumber(sldCfg.Range and sldCfg.Range[1]) or 0
-			local rangeMax = tonumber(sldCfg.Range and sldCfg.Range[2]) or 100
-			local step = tonumber(sldCfg.Increment) or 1
-			local curVal = math.clamp(tonumber(sldCfg.CurrentValue) or rangeMin, rangeMin, rangeMax)
-			local userCb = sldCfg.Callback
-
-			local wrapped, _, runMaybeSilent = makeSuppressibleCallback(function(v: any)
-				local n = tonumber(v)
-				if n ~= nil then
-					curVal = math.clamp(n, rangeMin, rangeMax)
-					if type(userCb) == "function" then
-						userCb(curVal)
-					end
-				end
-			end, false)
-
-			local descText = sldCfg.Description
-			if type(sldCfg.Suffix) == "string" and sldCfg.Suffix ~= "" then
-				local unitNote = string.format("Range: %s-%s%s", tostring(rangeMin), tostring(rangeMax), sldCfg.Suffix)
-				descText = descText and (descText .. " (" .. unitNote .. ")") or unitNote
+			local minVal = sldCfg.Range[1] or 0
+			local maxVal = sldCfg.Range[2] or 100
+			if maxVal <= minVal then
+				maxVal = minVal + 1
 			end
+			local inc = sldCfg.Increment or 1
+			if inc <= 0 then
+				inc = 1
+			end
+			local currentVal = roundToStep(sldCfg.CurrentValue or minVal, minVal, maxVal, inc)
 
-			local elem = getTargetParent():Slider({
-				Title = tostring(sldCfg.Name or "Slider"),
-				Desc = descText,
-				Step = step,
-				Value = {
-					Min = rangeMin,
-					Max = rangeMax,
-					Default = curVal,
-				},
-				IsTextbox = true,
-				Callback = wrapped,
-			})
+			local card = Instance.new("Frame")
+			card.Active = false
+			card.Size = UDim2.new(1, 0, 0, 60)
+			card.LayoutOrder = nextOrder()
+			card.BackgroundColor3 = THEME.CardBg
+			card.BorderSizePixel = 0
+			card.Parent = page
+			makeCorner(card, 10)
+			makeStroke(card, THEME.StrokeMuted, 1, 0.28)
+
+			local lbl = Instance.new("TextLabel")
+			lbl.Active = false
+			lbl.BackgroundTransparency = 1
+			lbl.Position = UDim2.fromOffset(14, 9)
+			lbl.Size = UDim2.new(1, -110, 0, 18)
+			lbl.Font = Enum.Font.GothamSemibold
+			lbl.Text = sldCfg.Name
+			lbl.TextColor3 = THEME.Text
+			lbl.TextSize = 13
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			lbl.Parent = card
+
+			local valBadge = Instance.new("Frame")
+			valBadge.Active = false
+			valBadge.AnchorPoint = Vector2.new(1, 0)
+			valBadge.Position = UDim2.new(1, -12, 0, 7)
+			valBadge.Size = UDim2.fromOffset(68, 22)
+			valBadge.BackgroundColor3 = THEME.ControlBg
+			valBadge.BorderSizePixel = 0
+			valBadge.Parent = card
+			makeCorner(valBadge, 6)
+			makeStroke(valBadge, THEME.Accent, 1, 0.55)
+
+			local valLabel = Instance.new("TextLabel")
+			valLabel.Active = false
+			valLabel.BackgroundTransparency = 1
+			valLabel.Size = UDim2.fromScale(1, 1)
+			valLabel.Font = Enum.Font.GothamBold
+			valLabel.Text = formatNumber(currentVal, inc, sldCfg.Suffix)
+			valLabel.TextColor3 = THEME.AccentLight
+			valLabel.TextSize = 12
+			valLabel.TextTruncate = Enum.TextTruncate.AtEnd
+			valLabel.Parent = valBadge
+
+			local hitArea = Instance.new("TextButton")
+			hitArea.Active = true
+			hitArea.Position = UDim2.new(0, 14, 0, 30)
+			hitArea.Size = UDim2.new(1, -28, 0, 24)
+			hitArea.BackgroundTransparency = 1
+			hitArea.Text = ""
+			hitArea.AutoButtonColor = false
+			hitArea.Parent = card
+
+			local barTrack = Instance.new("Frame")
+			barTrack.Active = false
+			barTrack.AnchorPoint = Vector2.new(0, 0.5)
+			barTrack.Position = UDim2.fromScale(0, 0.5)
+			barTrack.Size = UDim2.new(1, 0, 0, 6)
+			barTrack.BackgroundColor3 = THEME.ControlBg
+			barTrack.BorderSizePixel = 0
+			barTrack.Parent = hitArea
+			makeCorner(barTrack, 3)
+
+			local ratio0 = math.clamp((currentVal - minVal) / (maxVal - minVal), 0, 1)
+			local barFill = Instance.new("Frame")
+			barFill.Active = false
+			barFill.Size = UDim2.fromScale(ratio0, 1)
+			barFill.BackgroundColor3 = THEME.Accent
+			barFill.BorderSizePixel = 0
+			barFill.Parent = barTrack
+			makeCorner(barFill, 3)
+			makeGradient(
+				barFill,
+				ColorSequence.new({
+					ColorSequenceKeypoint.new(0, THEME.AccentDark),
+					ColorSequenceKeypoint.new(0.65, THEME.Accent),
+					ColorSequenceKeypoint.new(1, THEME.AccentFrost),
+				}),
+				0
+			)
+
+			local dot = Instance.new("Frame")
+			dot.Active = false
+			dot.AnchorPoint = Vector2.new(0.5, 0.5)
+			dot.Position = UDim2.fromScale(ratio0, 0.5)
+			dot.Size = UDim2.fromOffset(16, 16)
+			dot.BackgroundColor3 = THEME.Knob
+			dot.BorderSizePixel = 0
+			dot.Parent = barTrack
+			makeCorner(dot, 8)
+			makeStroke(dot, THEME.Accent, 2, 0.1)
+
+			local function renderVal()
+				local r = math.clamp((currentVal - minVal) / (maxVal - minVal), 0, 1)
+				barFill.Size = UDim2.fromScale(r, 1)
+				dot.Position = UDim2.fromScale(r, 0.5)
+				valLabel.Text = formatNumber(currentVal, inc, sldCfg.Suffix)
+			end
 
 			local handle = {}
 			function handle:Set(newVal: number, skipCallback: boolean?)
-				local clamped = math.clamp(tonumber(newVal) or curVal, rangeMin, rangeMax)
-				curVal = clamped
-				runMaybeSilent(skipCallback == true, function()
-					if elem and elem.Set then
-						elem:Set(clamped)
-					end
-				end)
+				local nextVal = roundToStep(newVal, minVal, maxVal, inc)
+				if nextVal == currentVal then
+					return
+				end
+				currentVal = nextVal
+				renderVal()
+				if not skipCallback and sldCfg.Callback then
+					task.spawn(sldCfg.Callback, currentVal)
+				end
 			end
+
 			function handle:Get(): number
-				return curVal
+				return currentVal
 			end
+
+			local slideInput: InputObject? = nil
+			local function applyFromInputX(posX: number)
+				local width = barTrack.AbsoluteSize.X
+				if width <= 0 then
+					return
+				end
+				local alpha = math.clamp((posX - barTrack.AbsolutePosition.X) / width, 0, 1)
+				local rawVal = minVal + (maxVal - minVal) * alpha
+				handle:Set(rawVal, false)
+			end
+
+			track(hitArea.InputBegan:Connect(function(input: InputObject)
+				if os.clock() < syntheticClickBlockedUntil then
+					return
+				end
+				if not slideInput and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+					slideInput = input
+					setScrollLock(true)
+					applyFromInputX(input.Position.X)
+				end
+			end))
+
+			track(UserInputService.InputChanged:Connect(function(input: InputObject)
+				if not slideInput then
+					return
+				end
+				if slideInput.UserInputType == Enum.UserInputType.MouseButton1 and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+					slideInput = nil
+					setScrollLock(false)
+					return
+				end
+				local isMatch = (slideInput.UserInputType == Enum.UserInputType.Touch and input == slideInput)
+					or (slideInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+				if isMatch then
+					applyFromInputX(input.Position.X)
+				end
+			end))
+
+			track(UserInputService.InputEnded:Connect(function(input: InputObject)
+				if not slideInput then
+					return
+				end
+				if input == slideInput or (slideInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1) then
+					slideInput = nil
+					setScrollLock(false)
+				end
+			end))
+
+			track(UserInputService.WindowFocusReleased:Connect(function()
+				if slideInput then
+					slideInput = nil
+					setScrollLock(false)
+				end
+			end))
+
 			return handle
 		end
 
 		function Tab:CreateDropdown(drpCfg: {
 			Name: string,
-			Description: string?,
-			Options: { string }?,
+			Options: { string },
+			CurrentOption: string?,
+			CurrentOptions: { string }?,
 			MultiSelect: boolean?,
-			CurrentOption: any?,
 			AllowEmpty: boolean?,
-			Callback: ((any) -> ())?,
+			SearchPlaceholder: string?,
+			Callback: ((any, any?) -> ())?,
 		})
-			drpCfg = drpCfg or { Name = "Dropdown" }
-			local isMulti = (drpCfg.MultiSelect == true)
-			local optsList = table.clone(drpCfg.Options or {})
-			local curSel: any = drpCfg.CurrentOption
-			if curSel == nil then
-				curSel = isMulti and {} or optsList[1]
+			local options = drpCfg.Options
+			local isMulti = drpCfg.MultiSelect == true
+			local allowEmpty = isMulti and drpCfg.AllowEmpty == true
+			local selected = ((allowEmpty) and ("") or ((drpCfg.CurrentOption or options[1] or "")))
+			local selectedMap: { [string]: boolean } = {}
+			local selectedOrder: { string } = {}
+
+			local function isAllStyleOption(optName: string): boolean
+				local upper = string.upper(optName)
+				return upper == "ALL"
+					or string.find(upper, "[ALL]", 1, true) ~= nil
+					or string.find(upper, "[ALL_READY]", 1, true) ~= nil
+					or optName == "All Hostile Mobs"
 			end
-			local userCb = drpCfg.Callback
 
-			local wrapped, setSuppressed, runMaybeSilent = makeSuppressibleCallback(function(selected: any)
-				curSel = selected
-				if type(userCb) == "function" then
-					userCb(selected)
+			local function removeFromSelectedOrder(optName: string)
+				for idx = #selectedOrder, 1, -1 do
+					if selectedOrder[idx] == optName then
+						table.remove(selectedOrder, idx)
+					end
 				end
-			end, true)
+			end
 
-			local elem = getTargetParent():Dropdown({
-				Title = tostring(drpCfg.Name or "Dropdown"),
-				Desc = drpCfg.Description,
-				Values = optsList,
-				Value = curSel,
-				Multi = isMulti,
-				AllowNone = (drpCfg.AllowEmpty == true) or isMulti,
-				SearchBarEnabled = (#optsList >= 8),
-				Callback = wrapped,
-			})
-			setSuppressed(false)
+			local function ensureNonEmptySelection()
+				local cleanOrder: { string } = {}
+				local seenInOrder: { [string]: boolean } = {}
+				for _, optName in ipairs(selectedOrder) do
+					if selectedMap[optName] and not seenInOrder[optName] then
+						seenInOrder[optName] = true
+						table.insert(cleanOrder, optName)
+					end
+				end
+				for _, optName in ipairs(options) do
+					if selectedMap[optName] and not seenInOrder[optName] then
+						seenInOrder[optName] = true
+						table.insert(cleanOrder, optName)
+					end
+				end
+				table.clear(selectedOrder)
+				for _, optName in ipairs(cleanOrder) do
+					table.insert(selectedOrder, optName)
+				end
+				if not allowEmpty and #selectedOrder == 0 and options[1] then
+					selectedMap[options[1]] = true
+					table.insert(selectedOrder, options[1])
+				end
+				selected = selectedOrder[1] or ""
+			end
+
+			if isMulti then
+				if type(drpCfg.CurrentOptions) == "table" and #drpCfg.CurrentOptions > 0 then
+					for _, optName in ipairs(drpCfg.CurrentOptions) do
+						if not selectedMap[optName] then
+							selectedMap[optName] = true
+							table.insert(selectedOrder, optName)
+						end
+					end
+				elseif not allowEmpty and selected ~= "" then
+					selectedMap[selected] = true
+					table.insert(selectedOrder, selected)
+				elseif not allowEmpty and options[1] then
+					selectedMap[options[1]] = true
+					table.insert(selectedOrder, options[1])
+				end
+				ensureNonEmptySelection()
+			end
+
+			local open = false
+
+			local wrapper = Instance.new("Frame")
+			wrapper.Active = false
+			wrapper.ClipsDescendants = true
+			wrapper.Size = UDim2.new(1, 0, 0, 0)
+			wrapper.AutomaticSize = Enum.AutomaticSize.Y
+			wrapper.LayoutOrder = nextOrder()
+			wrapper.BackgroundColor3 = THEME.CardBg
+			wrapper.BorderSizePixel = 0
+			wrapper.Parent = page
+			makeCorner(wrapper, 10)
+			local wrapStroke = makeStroke(wrapper, THEME.StrokeMuted, 1, 0.28)
+
+			local wrapLayout = Instance.new("UIListLayout")
+			wrapLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			wrapLayout.Padding = UDim.new(0, 0)
+			wrapLayout.Parent = wrapper
+
+			local headerBtn = Instance.new("TextButton")
+			headerBtn.LayoutOrder = 1
+			headerBtn.Size = UDim2.new(1, 0, 0, 42)
+			headerBtn.BackgroundTransparency = 1
+			headerBtn.Text = ""
+			headerBtn.AutoButtonColor = false
+			headerBtn.Parent = wrapper
+
+			local titleLbl = Instance.new("TextLabel")
+			titleLbl.Active = false
+			titleLbl.BackgroundTransparency = 1
+			titleLbl.Position = UDim2.fromOffset(14, 0)
+			titleLbl.Size = UDim2.new(0.46, -14, 1, 0)
+			titleLbl.Font = Enum.Font.GothamSemibold
+			titleLbl.Text = drpCfg.Name
+			titleLbl.TextColor3 = THEME.Text
+			titleLbl.TextSize = 13
+			titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+			titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
+			titleLbl.Parent = headerBtn
+
+			-- Frosted selection badge pill
+			local selBadge = Instance.new("Frame")
+			selBadge.Active = false
+			selBadge.AnchorPoint = Vector2.new(1, 0.5)
+			selBadge.Position = UDim2.new(1, -30, 0.5, 0)
+			selBadge.Size = UDim2.new(0.52, -26, 0, 24)
+			selBadge.BackgroundColor3 = THEME.ControlBg
+			selBadge.BorderSizePixel = 0
+			selBadge.Parent = headerBtn
+			makeCorner(selBadge, 6)
+			local selBadgeStroke = makeStroke(selBadge, THEME.Accent, 1, 0.62)
+
+			local selectedLbl = Instance.new("TextLabel")
+			selectedLbl.Active = false
+			selectedLbl.BackgroundTransparency = 1
+			selectedLbl.Position = UDim2.fromOffset(8, 0)
+			selectedLbl.Size = UDim2.new(1, -16, 1, 0)
+			selectedLbl.Font = Enum.Font.GothamBold
+			selectedLbl.Text = selected
+			selectedLbl.TextColor3 = THEME.AccentLight
+			selectedLbl.TextSize = 11
+			selectedLbl.TextXAlignment = Enum.TextXAlignment.Right
+			selectedLbl.TextTruncate = Enum.TextTruncate.AtEnd
+			selectedLbl.Parent = selBadge
+
+			local arrowLbl = Instance.new("TextLabel")
+			arrowLbl.Active = false
+			arrowLbl.BackgroundTransparency = 1
+			arrowLbl.AnchorPoint = Vector2.new(1, 0.5)
+			arrowLbl.Position = UDim2.new(1, -10, 0.5, 0)
+			arrowLbl.Size = UDim2.fromOffset(16, 16)
+			arrowLbl.Font = Enum.Font.GothamBold
+			arrowLbl.Text = "▼"
+			arrowLbl.TextColor3 = THEME.SubText
+			arrowLbl.TextSize = 10
+			arrowLbl.Parent = headerBtn
+
+			if not isTouchOnly then
+				track(headerBtn.MouseEnter:Connect(function()
+					if not open then
+						tween(wrapper, TWEEN_FAST, { BackgroundColor3 = THEME.CardHover })
+					end
+				end))
+				track(headerBtn.MouseLeave:Connect(function()
+					if not open then
+						tween(wrapper, TWEEN_FAST, { BackgroundColor3 = THEME.CardBg })
+					end
+				end))
+			end
+
+			local optionsFrame = Instance.new("Frame")
+			optionsFrame.Active = false
+			optionsFrame.LayoutOrder = 2
+			optionsFrame.Size = UDim2.new(1, 0, 0, 0)
+			optionsFrame.AutomaticSize = Enum.AutomaticSize.Y
+			optionsFrame.BackgroundTransparency = 1
+			optionsFrame.Visible = false
+			optionsFrame.Parent = wrapper
+			makePadding(optionsFrame, 2, 10, 10, 10)
+
+			local optContainerLayout = Instance.new("UIListLayout")
+			optContainerLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			optContainerLayout.Padding = UDim.new(0, 6)
+			optContainerLayout.Parent = optionsFrame
+
+			local dropDivider = Instance.new("Frame")
+			dropDivider.Active = false
+			dropDivider.LayoutOrder = 0
+			dropDivider.Size = UDim2.new(1, 0, 0, 1)
+			dropDivider.BackgroundColor3 = THEME.StrokeMuted
+			dropDivider.BackgroundTransparency = 0.35
+			dropDivider.BorderSizePixel = 0
+			dropDivider.Parent = optionsFrame
+
+			local searchBox: TextBox? = nil
+			if #options > 5 then
+				local sb = Instance.new("TextBox")
+				sb.LayoutOrder = 1
+				sb.Size = UDim2.new(1, 0, 0, 30)
+				sb.BackgroundColor3 = THEME.InputBg
+				sb.BorderSizePixel = 0
+				sb.ClearTextOnFocus = false
+				sb.Font = Enum.Font.Gotham
+				sb.PlaceholderText = drpCfg.SearchPlaceholder or (((isMulti) and ("Search options (tap to toggle)...") or ("Search options...")))
+				sb.PlaceholderColor3 = THEME.MutedText
+				sb.Text = ""
+				sb.TextColor3 = THEME.Text
+				sb.TextSize = 12
+				sb.TextXAlignment = Enum.TextXAlignment.Left
+				sb.Parent = optionsFrame
+				makeCorner(sb, 7)
+				makeStroke(sb, THEME.StrokeMuted, 1, 0.25)
+				makePadding(sb, 0, 0, 10, 10)
+				searchBox = sb
+			end
+
+			local optScroll = Instance.new("ScrollingFrame")
+			optScroll.Active = true
+			optScroll.LayoutOrder = 2
+			optScroll.Size = UDim2.new(1, 0, 0, math.min(math.max(#options, 1) * 33, 168))
+			optScroll.BackgroundTransparency = 1
+			optScroll.BorderSizePixel = 0
+			optScroll.ScrollBarThickness = 3
+			optScroll.ScrollBarImageColor3 = THEME.AccentLight
+			optScroll.ScrollBarImageTransparency = 0.4
+			optScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+			optScroll.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
+			optScroll.CanvasSize = UDim2.new()
+			optScroll.AutomaticCanvasSize = Enum.AutomaticSize.None
+			optScroll.Parent = optionsFrame
+			watchScroller(optScroll)
+
+			local optLayout = Instance.new("UIListLayout")
+			optLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			optLayout.Padding = UDim.new(0, 4)
+			optLayout.Parent = optScroll
+
+			local function syncOptCanvas()
+				local sc = math.max(0.1, uiScale.Scale)
+				optScroll.CanvasSize = UDim2.fromOffset(0, math.ceil(optLayout.AbsoluteContentSize.Y / sc) + 6)
+			end
+			track(optLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncOptCanvas))
+
+			-- Keep outer page scroll smooth: pause outer scroll ONLY while pointer hovers inside open optScroll
+			local optHoverLocked = false
+			local function releaseOptHoverLock()
+				if optHoverLocked then
+					optHoverLocked = false
+					setScrollLock(false)
+				end
+			end
+			if not isTouchOnly then
+				track(optScroll.MouseEnter:Connect(function()
+					local sc = math.max(0.1, uiScale.Scale)
+					if open and not optHoverLocked and optScroll.CanvasSize.Y.Offset > math.ceil(optScroll.AbsoluteWindowSize.Y / sc) then
+						optHoverLocked = true
+						setScrollLock(true)
+					end
+				end))
+				track(optScroll.MouseLeave:Connect(releaseOptHoverLock))
+			end
+
+			local optButtons: { [string]: TextButton } = {}
+			local optStrokes: { [string]: UIStroke } = {}
+			local lastStyledOption = ""
+
+			local function formatMultiSummary(): string
+				if #selectedOrder == 0 then
+					return "None"
+				elseif #selectedOrder == 1 then
+					if isAllStyleOption(selectedOrder[1]) then
+						return "ALL"
+					end
+					local cleanOne = (selectedOrder[1]:gsub("%s*%[.-%]$", ""))
+					return "1 • " .. cleanOne
+				end
+				local shortNames: { string } = {}
+				for i = 1, math.min(2, #selectedOrder) do
+					local clean = (selectedOrder[i]:gsub("%s*%[.-%]$", ""))
+					table.insert(shortNames, clean)
+				end
+				return ("%d • %s"):format(#selectedOrder, table.concat(shortNames, ", "))
+			end
+
+			local function refreshOptionVisuals()
+				if isMulti then
+					selectedLbl.Text = formatMultiSummary()
+					local isEmpty = (#selectedOrder == 0 and allowEmpty)
+					selectedLbl.TextColor3 = ((isEmpty) and (THEME.SubText) or (THEME.AccentLight))
+					selBadgeStroke.Transparency = ((isEmpty) and (0.85) or (0.55))
+					local orderIndex: { [string]: number } = {}
+					for idx, optName in ipairs(selectedOrder) do
+						orderIndex[optName] = idx
+					end
+					local multiCount = #selectedOrder
+					for optName, optBtn in pairs(optButtons) do
+						local on = selectedMap[optName] == true
+						optBtn.BackgroundColor3 = ((on) and (THEME.AccentDeep) or (THEME.ControlBg))
+						optBtn.TextColor3 = ((on) and (THEME.Text) or (THEME.SubText))
+						if optStrokes[optName] then
+							optStrokes[optName].Color = ((on) and (THEME.Accent) or (THEME.StrokeMuted))
+							optStrokes[optName].Transparency = ((on) and (0.35) or (0.65))
+						end
+						if on then
+							local pos = orderIndex[optName]
+							local prefix = ((multiCount > 1 and pos) and (("[%d] "):format(pos)) or ("[+] "))
+							optBtn.Text = prefix .. optName
+						else
+							optBtn.Text = "[ ] " .. optName
+						end
+					end
+				else
+					selectedLbl.Text = selected
+					if lastStyledOption ~= "" and optButtons[lastStyledOption] then
+						optButtons[lastStyledOption].BackgroundColor3 = THEME.ControlBg
+						optButtons[lastStyledOption].TextColor3 = THEME.SubText
+						if optStrokes[lastStyledOption] then
+							optStrokes[lastStyledOption].Color = THEME.StrokeMuted
+							optStrokes[lastStyledOption].Transparency = 0.65
+						end
+					end
+					if optButtons[selected] then
+						optButtons[selected].BackgroundColor3 = THEME.AccentDeep
+						optButtons[selected].TextColor3 = THEME.Text
+						if optStrokes[selected] then
+							optStrokes[selected].Color = THEME.Accent
+							optStrokes[selected].Transparency = 0.35
+						end
+						lastStyledOption = selected
+					else
+						lastStyledOption = ""
+					end
+				end
+			end
+
+			local function copySelectedOrder(): { string }
+				local out: { string } = {}
+				for _, v in ipairs(selectedOrder) do
+					table.insert(out, v)
+				end
+				return out
+			end
+
+			local function resolveOptionKey(rawName: string): string?
+				if optButtons[rawName] then
+					return rawName
+				end
+				if string.upper(rawName) == "ALL" then
+					for _, optName in ipairs(options) do
+						if isAllStyleOption(optName) then
+							return optName
+						end
+					end
+				end
+				local suffix = "[" .. rawName .. "]"
+				for _, optName in ipairs(options) do
+					if string.find(optName, suffix, 1, true) ~= nil then
+						return optName
+					end
+				end
+				return nil
+			end
 
 			local handle = {}
 			function handle:Set(optionOrList: any, skipCallback: boolean?)
-				curSel = optionOrList
-				runMaybeSilent(skipCallback == true, function()
-					if elem and elem.Select then
-						elem:Select(optionOrList)
-					end
-				end)
-			end
-			function handle:Get(): any
-				return curSel
-			end
-			function handle:GetList(): { string }
-				return table.clone(optsList)
-			end
-			function handle:Refresh(newOptions: { string }, preserveSelection: boolean?, skipCallback: boolean?)
-				optsList = table.clone(newOptions or {})
-				if not preserveSelection then
-					curSel = isMulti and {} or optsList[1]
-				end
-				runMaybeSilent(skipCallback == true, function()
-					if elem and elem.Refresh then
-						elem:Refresh(optsList)
-						if elem.Select then
-							elem:Select(curSel)
+				if isMulti then
+					table.clear(selectedMap)
+					table.clear(selectedOrder)
+					if type(optionOrList) == "table" then
+						for _, optName in ipairs(optionOrList) do
+							if type(optName) == "string" then
+								local key = resolveOptionKey(optName)
+								if key and not selectedMap[key] then
+									selectedMap[key] = true
+									table.insert(selectedOrder, key)
+								end
+							end
+						end
+					elseif type(optionOrList) == "string" and optionOrList ~= "" then
+						local key = resolveOptionKey(optionOrList)
+						if key then
+							selectedMap[key] = true
+							table.insert(selectedOrder, key)
 						end
 					end
+					ensureNonEmptySelection()
+					refreshOptionVisuals()
+					if not skipCallback and drpCfg.Callback then
+						task.spawn(drpCfg.Callback, copySelectedOrder(), selected)
+					end
+				else
+					local rawOpt = tostring(optionOrList or "")
+					local option = resolveOptionKey(rawOpt) or rawOpt
+					if selected == option then
+						return
+					end
+					selected = option
+					refreshOptionVisuals()
+					if not skipCallback and drpCfg.Callback then
+						task.spawn(drpCfg.Callback, selected)
+					end
+				end
+			end
+
+			function handle:Get(): any
+				if isMulti then
+					return copySelectedOrder()
+				end
+				return selected
+			end
+
+			function handle:GetList(): { string }
+				if isMulti then
+					return copySelectedOrder()
+				end
+				return (selected ~= "") and { selected } or {}
+			end
+
+			local function setDropdownOpen(shouldOpen: boolean)
+				if open == shouldOpen then
+					return
+				end
+				if shouldOpen and activeDropdownClose then
+					activeDropdownClose()
+				end
+				local prevCanvasY = page.CanvasPosition.Y
+				open = shouldOpen
+				optionsFrame.Visible = open
+				arrowLbl.Text = ((open) and ("▲") or ("▼"))
+				tween(wrapper, TWEEN_FAST, { BackgroundColor3 = ((open) and (THEME.CardActive) or (THEME.CardBg ))})
+				tween(wrapStroke, TWEEN_FAST, {
+					Color = ((open) and (THEME.Accent) or (THEME.StrokeMuted)),
+					Transparency = ((open) and (0.38) or (0.28)),
+				})
+				if open then
+					syncOptCanvas()
+					activeDropdownClose = function()
+						if open then
+							setDropdownOpen(false)
+						end
+					end
+				else
+					releaseOptHoverLock()
+					if activeDropdownClose then
+						activeDropdownClose = nil
+					end
+				end
+				task.defer(function()
+					if open then
+						syncOptCanvas()
+					end
+					syncPageCanvas()
+					if page.Parent then
+						local sc = math.max(0.1, uiScale.Scale)
+						local maxCanvasY = math.max(0, (page.AbsoluteCanvasSize.Y - page.AbsoluteSize.Y) / sc)
+						page.CanvasPosition = Vector2.new(0, math.clamp(prevCanvasY, 0, maxCanvasY))
+					end
 				end)
 			end
+
+			local function buildOptionButton(i: number, optName: string)
+				local optBtn = Instance.new("TextButton")
+				optBtn.LayoutOrder = i
+				optBtn.Size = UDim2.new(1, -6, 0, 29)
+				optBtn.BackgroundColor3 = THEME.ControlBg
+				optBtn.BorderSizePixel = 0
+				optBtn.Font = Enum.Font.GothamMedium
+				optBtn.Text = optName
+				optBtn.TextSize = 12
+				optBtn.TextColor3 = THEME.SubText
+				optBtn.TextXAlignment = ((isMulti) and (Enum.TextXAlignment.Left) or (Enum.TextXAlignment.Center))
+				optBtn.TextTruncate = Enum.TextTruncate.AtEnd
+				optBtn.AutoButtonColor = false
+				optBtn.Parent = optScroll
+				makeCorner(optBtn, 7)
+				optStrokes[optName] = makeStroke(optBtn, THEME.StrokeMuted, 1, 0.65)
+				if isMulti then
+					makePadding(optBtn, 0, 0, 10, 8)
+				end
+
+				optButtons[optName] = optBtn
+
+				bindScrollSafeTap(optBtn, { optScroll, page }, function()
+					if isMulti then
+						local clickedAll = isAllStyleOption(optName)
+						if clickedAll then
+							table.clear(selectedMap)
+							table.clear(selectedOrder)
+							selectedMap[optName] = true
+							table.insert(selectedOrder, optName)
+						else
+							for k in pairs(selectedMap) do
+								if isAllStyleOption(k) then
+									selectedMap[k] = nil
+									removeFromSelectedOrder(k)
+								end
+							end
+							if selectedMap[optName] then
+								selectedMap[optName] = nil
+								removeFromSelectedOrder(optName)
+							else
+								selectedMap[optName] = true
+								table.insert(selectedOrder, optName)
+							end
+						end
+						ensureNonEmptySelection()
+						refreshOptionVisuals()
+						if drpCfg.Callback then
+							task.spawn(drpCfg.Callback, copySelectedOrder(), selected)
+						end
+					else
+						handle:Set(optName, false)
+						setDropdownOpen(false)
+					end
+				end)
+			end
+
+			local function populateOptions(optList: { string })
+				for _, btnInst in pairs(optButtons) do
+					btnInst:Destroy()
+				end
+				table.clear(optButtons)
+				table.clear(optStrokes)
+				options = optList
+				for i, optName in ipairs(options) do
+					buildOptionButton(i, optName)
+				end
+				if searchBox and searchBox.Text ~= "" then
+					local q = string.lower(searchBox.Text)
+					for optName, optBtn in pairs(optButtons) do
+						optBtn.Visible = (string.find(string.lower(optName), q, 1, true) ~= nil)
+					end
+				end
+				optScroll.Size = UDim2.new(1, 0, 0, math.min(math.max(#options, 1) * 33, 168))
+				task.defer(syncOptCanvas)
+			end
+
+			function handle:Refresh(newOptions: { string }, preserveSelection: boolean?, skipCallback: boolean?)
+				local kept: { string } = {}
+				if preserveSelection then
+					if isMulti then
+						local validSet: { [string]: boolean } = {}
+						for _, n in ipairs(newOptions) do
+							validSet[n] = true
+						end
+						for _, cur in ipairs(selectedOrder) do
+							if validSet[cur] then
+								table.insert(kept, cur)
+							end
+						end
+					elseif selected ~= "" and table.find(newOptions, selected) then
+						kept[1] = selected
+					end
+				end
+				populateOptions(newOptions)
+				if isMulti then
+					table.clear(selectedMap)
+					table.clear(selectedOrder)
+					for _, k in ipairs(kept) do
+						selectedMap[k] = true
+						table.insert(selectedOrder, k)
+					end
+					ensureNonEmptySelection()
+				else
+					selected = kept[1] or (((allowEmpty) and ("") or ((options[1] or ""))))
+				end
+				refreshOptionVisuals()
+				if not skipCallback and drpCfg.Callback then
+					if isMulti then
+						task.spawn(drpCfg.Callback, copySelectedOrder(), selected)
+					else
+						task.spawn(drpCfg.Callback, selected)
+					end
+				end
+			end
+
+			populateOptions(options)
+
+			if isMulti then
+				local actionBar = Instance.new("Frame")
+				actionBar.Active = false
+				actionBar.LayoutOrder = 3
+				actionBar.Size = UDim2.new(1, 0, 0, 28)
+				actionBar.BackgroundTransparency = 1
+				actionBar.Parent = optionsFrame
+
+				local clearBtn = Instance.new("TextButton")
+				clearBtn.Size = UDim2.new(0.48, -3, 1, 0)
+				clearBtn.Position = UDim2.fromOffset(0, 0)
+				clearBtn.BackgroundColor3 = THEME.InputBg
+				clearBtn.BorderSizePixel = 0
+				clearBtn.Font = Enum.Font.GothamBold
+				clearBtn.Text = ((allowEmpty) and ("Clear All") or ("Reset ALL"))
+				clearBtn.TextColor3 = THEME.SubText
+				clearBtn.TextSize = 11
+				clearBtn.AutoButtonColor = false
+				clearBtn.Parent = actionBar
+				makeCorner(clearBtn, 7)
+				makeStroke(clearBtn, THEME.StrokeMuted, 1, 0.35)
+
+				local doneBtn = Instance.new("TextButton")
+				doneBtn.Size = UDim2.new(0.52, -3, 1, 0)
+				doneBtn.Position = UDim2.new(0.48, 3, 0, 0)
+				doneBtn.BackgroundColor3 = THEME.AccentDark
+				doneBtn.BorderSizePixel = 0
+				doneBtn.Font = Enum.Font.GothamBold
+				doneBtn.Text = "Done"
+				doneBtn.TextColor3 = THEME.Text
+				doneBtn.TextSize = 11
+				doneBtn.AutoButtonColor = false
+				doneBtn.Parent = actionBar
+				makeCorner(doneBtn, 7)
+				makeGradient(
+					doneBtn,
+					ColorSequence.new({
+						ColorSequenceKeypoint.new(0, THEME.AccentDark),
+						ColorSequenceKeypoint.new(1, THEME.Accent),
+					}),
+					0
+				)
+
+				bindScrollSafeTap(clearBtn, { page }, function()
+					table.clear(selectedMap)
+					table.clear(selectedOrder)
+					if not allowEmpty and options[1] then
+						selectedMap[options[1]] = true
+						table.insert(selectedOrder, options[1])
+					end
+					ensureNonEmptySelection()
+					refreshOptionVisuals()
+					if drpCfg.Callback then
+						task.spawn(drpCfg.Callback, copySelectedOrder(), selected)
+					end
+				end)
+
+				bindScrollSafeTap(doneBtn, { page }, function()
+					setDropdownOpen(false)
+				end)
+			end
+
+			if searchBox then
+				track(searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+					local q = string.lower(searchBox.Text)
+					for optName, optBtn in pairs(optButtons) do
+						optBtn.Visible = (q == "" or string.find(string.lower(optName), q, 1, true) ~= nil)
+					end
+					optScroll.CanvasPosition = Vector2.zero
+					task.defer(syncOptCanvas)
+				end))
+			end
+
+			refreshOptionVisuals()
+
+			bindScrollSafeTap(headerBtn, { page }, function()
+				setDropdownOpen(not open)
+			end)
+
 			return handle
 		end
 
 		function Tab:CreateInput(inpCfg: {
 			Name: string,
-			Description: string?,
 			PlaceholderText: string?,
 			DefaultText: string?,
-			Callback: ((string, boolean?) -> ())?,
+			ClearTextOnFocus: boolean?,
+			Callback: ((string, boolean) -> ())?,
 		})
-			inpCfg = inpCfg or { Name = "Input" }
-			local curText = tostring(inpCfg.DefaultText or "")
-			local userCb = inpCfg.Callback
+			local card = Instance.new("Frame")
+			card.Active = false
+			card.Size = UDim2.new(1, 0, 0, 62)
+			card.LayoutOrder = nextOrder()
+			card.BackgroundColor3 = THEME.CardBg
+			card.BorderSizePixel = 0
+			card.Parent = page
+			makeCorner(card, 10)
+			local cardStroke = makeStroke(card, THEME.StrokeMuted, 1, 0.28)
 
-			local wrapped, setSuppressed = makeSuppressibleCallback(function(text: string)
-				curText = tostring(text or "")
-				if type(userCb) == "function" then
-					userCb(curText, true)
+			local lbl = Instance.new("TextLabel")
+			lbl.Active = false
+			lbl.BackgroundTransparency = 1
+			lbl.Position = UDim2.fromOffset(14, 7)
+			lbl.Size = UDim2.new(1, -28, 0, 16)
+			lbl.Font = Enum.Font.GothamSemibold
+			lbl.Text = inpCfg.Name
+			lbl.TextColor3 = THEME.Text
+			lbl.TextSize = 12
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			lbl.Parent = card
+
+			local box = Instance.new("TextBox")
+			box.Position = UDim2.fromOffset(12, 26)
+			box.Size = UDim2.new(1, -24, 0, 28)
+			box.BackgroundColor3 = THEME.InputBg
+			box.BorderSizePixel = 0
+			box.ClearTextOnFocus = inpCfg.ClearTextOnFocus == true
+			box.Font = Enum.Font.Gotham
+			box.PlaceholderText = inpCfg.PlaceholderText or "Enter value..."
+			box.PlaceholderColor3 = THEME.MutedText
+			box.Text = inpCfg.DefaultText or ""
+			box.TextColor3 = THEME.Text
+			box.TextSize = 12
+			box.TextXAlignment = Enum.TextXAlignment.Left
+			box.Parent = card
+			makeCorner(box, 7)
+			local boxStroke = makeStroke(box, THEME.StrokeMuted, 1, 0.25)
+			makePadding(box, 0, 0, 10, 10)
+
+			track(box.Focused:Connect(function()
+				tween(cardStroke, TWEEN_FAST, { Color = THEME.Accent, Transparency = 0.35 })
+				tween(boxStroke, TWEEN_FAST, { Color = THEME.AccentLight, Transparency = 0.2 })
+			end))
+			track(box.FocusLost:Connect(function(enterPressed: boolean)
+				tween(cardStroke, TWEEN_FAST, { Color = THEME.StrokeMuted, Transparency = 0.28 })
+				tween(boxStroke, TWEEN_FAST, { Color = THEME.StrokeMuted, Transparency = 0.25 })
+				if inpCfg.Callback then
+					task.spawn(inpCfg.Callback, box.Text, enterPressed)
 				end
-			end, true)
-
-			local elem = getTargetParent():Input({
-				Title = tostring(inpCfg.Name or "Input"),
-				Desc = inpCfg.Description,
-				Type = "Input",
-				Placeholder = tostring(inpCfg.PlaceholderText or "Enter text..."),
-				Value = curText,
-				Callback = wrapped,
-			})
-			setSuppressed(false)
+			end))
 
 			local handle = {}
 			function handle:Get(): string
-				if elem and elem.Value ~= nil then
-					return tostring(elem.Value)
-				end
-				return curText
+				return box.Text
 			end
 			function handle:Set(newText: string)
-				curText = tostring(newText or "")
-				setSuppressed(true)
-				pcall(function()
-					if elem and elem.Set then
-						elem:Set(curText)
-					end
-				end)
-				setSuppressed(false)
+				box.Text = tostring(newText or "")
 			end
 			return handle
 		end
@@ -851,6 +3637,7 @@ end
 
 return ZeroSnowUILib
 end)()
+
 -- === MODULE: GameBridge ===
 local GameBridge = (function()
 	local Players = game:GetService("Players")
@@ -2587,8 +5374,6 @@ local PVECombat = (function()
 	local cfg = {
 		AutoFarm = false,
 		AutoAwaken = false,
-		CCLockMode = false,
-		PhaseBlinkMode = false,
 	}
 
 	local rt = {
@@ -2598,7 +5383,6 @@ local PVECombat = (function()
 		stepConn = nil :: RBXScriptConnection?,
 		charConn = nil :: RBXScriptConnection?,
 		camLockBound = false,
-		camAimBound = false,
 		chModRef = nil :: any,
 		origSetMouseLock = nil :: any,
 		origTargetLockOn = nil :: any,
@@ -2623,15 +5407,10 @@ local PVECombat = (function()
 		airWeaveUntil = 0,
 		stunEvadeUntil = 0,
 		lastStunAt = 0,
-		phaseBlinkNextSwitchAt = 0,
-		phaseBlinkOut = false,
 		manualEvadeUntil = 0,
 		lastHoverActive = false,
 		skillSlotCursor = 1,
 		slotFailUntil = {} :: { [any]: number },
-		serverFailedAt = {} :: { [string]: number },
-		recentRecastEligible = {} :: { [string]: number },
-		groundSnapAt = 0,
 		gearBackoffUntil = 0,
 		hasReadyGear = false,
 		flankSign = 1,
@@ -2642,12 +5421,9 @@ local PVECombat = (function()
 		skillCommitStartHp = 0,
 		skillCommitSkill = "",
 		skillCommitIgnoreEarlyHp = false,
-		skillCommitIsRanged = false,
 		skillCommitAimMode = "None",
 		skillCommitRange = 24,
 		skillCommitKeepGrounded = false,
-		skillCommitAnimNames = {} :: { [string]: boolean },
-		animIdToNameMap = nil :: { [string]: string }?,
 		targetDownModel = nil :: Model?,
 		targetWasRagdolled = false,
 		targetRagdollAt = 0,
@@ -2684,12 +5460,7 @@ local PVECombat = (function()
 		hudStoreRef = nil :: any,
 		hotbarStoreRef = nil :: any,
 		activeTargetModel = nil :: Model?,
-		activeTargetObj = nil :: any,
 		activeTargetHp = 0,
-		activeGroundY = 0,
-		autoFarmChangedCb = nil :: ((boolean) -> ())?,
-		skillTreeDataRef = nil :: any,
-		augmentQueryRef = nil :: any,
 		chargeStartedAt = 0,
 		chargeObj = nil :: any,
 		awakeningPct = 0,
@@ -3313,13 +6084,6 @@ local PVECombat = (function()
 				local isDownQ = (inst:GetAttribute("Ragdoll") == true)
 					or (inst:GetAttribute(nc.PhysicsControlledAttribute or "NPCPhysicsControlled") == true)
 					or (inst:GetAttribute("Grabbed") == true)
-				local lowName = string.lower(inst.Name)
-				local archName = string.lower(tostring(inst:GetAttribute(nc.ArchetypeAttribute or "NPCArchetype") or ""))
-				local isPrioritySummon = (inst:FindFirstChild("WardenModifierHighlight") ~= nil)
-					or (string.find(lowName, "agito", 1, true) ~= nil)
-					or (string.find(lowName, "warden", 1, true) ~= nil)
-					or (string.find(archName, "agito", 1, true) ~= nil)
-					or (string.find(archName, "warden", 1, true) ~= nil)
 				table.insert(candidates, {
 					model = inst,
 					root = root,
@@ -3331,7 +6095,6 @@ local PVECombat = (function()
 					isBurrowed = isBurrowed,
 					isHidden = isHidden,
 					isDownQuick = isDownQ,
-					isPrioritySummon = isPrioritySummon,
 					dist = (aimP.Position - myPos).Magnitude,
 				})
 			end
@@ -3363,9 +6126,6 @@ local PVECombat = (function()
 			if a.isBurrowed ~= b.isBurrowed then
 				return not a.isBurrowed
 			end
-			if cfg.CCLockMode and a.isPrioritySummon ~= b.isPrioritySummon then
-				return a.isPrioritySummon
-			end
 			if (not a.isBoss and not b.isBoss) and (a.isDownQuick ~= b.isDownQuick) and math.abs(a.dist - b.dist) <= 40 then
 				return not a.isDownQuick
 			end
@@ -3388,27 +6148,10 @@ local PVECombat = (function()
 				end
 			end
 		end
-		local char, hrp, hum = GameBridge:GetCharacterParts()
-		if char then
-			local bRoot = char:GetAttribute("BoneRagdollRoot")
-			if char:GetAttribute("Ragdoll") == true
-				or char:GetAttribute("IsRagdolled") == true
-				or (bRoot ~= nil and bRoot ~= false)
-			then
-				return true, "RagdollAttr"
-			end
-		end
-		if hum then
-			local okSt, hState = pcall(hum.GetState, hum)
-			if okSt and (hState == Enum.HumanoidStateType.Ragdoll or hState == Enum.HumanoidStateType.FallingDown) then
+		local _, hrp, hum = GameBridge:GetCharacterParts()
+		if hum and (hum.PlatformStand or hum:GetState() == Enum.HumanoidStateType.Ragdoll or hum:GetState() == Enum.HumanoidStateType.FallingDown) then
+			if not rt.lastHoverActive and (not hrp or not hrp:FindFirstChild("ZeroSnowFlyBV")) then
 				return true, "HumanoidRagdoll"
-			end
-			local isCustomFly = (hrp ~= nil and hrp:FindFirstChild("ZeroSnowFlyBV") ~= nil)
-			if okSt and hState == Enum.HumanoidStateType.Physics and not isCustomFly and not hasActiveState("Slide") and not hasActiveState("Rail") then
-				return true, "HumanoidPhysics"
-			end
-			if hum.PlatformStand and not rt.lastHoverActive and not isCustomFly then
-				return true, "HumanoidPlatformStand"
 			end
 		end
 		return false, ""
@@ -3457,76 +6200,24 @@ local PVECombat = (function()
 		return true
 	end
 
-	local function getSkillTreeData(): any
-		if rt.skillTreeDataRef then
-			return rt.skillTreeDataRef
-		end
-		local rsShared = ReplicatedStorage:FindFirstChild("Shared")
-		local dataFolder = rsShared and rsShared:FindFirstChild("Data")
-		local progFolder = dataFolder and dataFolder:FindFirstChild("Progression")
-		local stInst = progFolder and progFolder:FindFirstChild("SkillTreeData")
-		if stInst then
-			local mod = GameBridge:SafeRequireTimed(stInst, 0.25)
-			if type(mod) == "table" then
-				rt.skillTreeDataRef = mod
-				return mod
-			end
-		end
-		return nil
-	end
-
-	local function isTreeNodeEnabled(agent: string?, nodeId: string?): boolean
-		if type(agent) ~= "string" or agent == "" or type(nodeId) ~= "string" or nodeId == "" then
+	local function isHotbarEntryOnCooldown(entry: any, data: any, cc: any, forceUseCE: boolean?): boolean
+		if not cc or type(cc.Check) ~= "function" then
 			return false
 		end
-		local pc = getCombatController("Progression/ProgressionController")
-		if pc and type(pc.IsNodeEnabled) == "function" then
-			local ok, en = pcall(pc.IsNodeEnabled, pc, agent, nodeId)
-			return ok and en == true
-		end
-		return false
-	end
-
-	local function resolveEntryCooldownQuery(entry: any, data: any, abilityName: string?, forceUseCE: boolean?): (string, number)
 		local hs = (type(data) == "table" and type(data.HotbarSettings) == "table") and data.HotbarSettings or {}
 		local ceVar = (type(entry) == "table" and type(entry.CEVariantSettings) == "table") and entry.CEVariantSettings or {}
 		local entrySettings = (type(entry) == "table" and type(entry.Settings) == "table") and entry.Settings or {}
 		local ceName = ceVar.CECDName or entrySettings.CECDName or hs.CECDName
 		local char = LocalPlayer and LocalPlayer.Character
-		local ceSwapLocked = LocalPlayer ~= nil
-			and (LocalPlayer:GetAttribute("CESwapLock") ~= nil or LocalPlayer:GetAttribute("TojiCESwapLocked") ~= nil)
+		local ceSwapLocked = LocalPlayer and LocalPlayer:GetAttribute("CESwapLock") ~= nil
 		local useCE: boolean
 		if forceUseCE ~= nil then
 			useCE = (forceUseCE == true) and (type(ceName) == "string" and ceName ~= "")
 		else
 			useCE = (type(ceName) == "string" and ceName ~= "" and char and char:GetAttribute("Energy") and not ceSwapLocked) and true or false
 		end
-		local cdName = (type(data) == "table" and data.CooldownName)
-			or (type(entry) == "table" and entry.Name)
-			or abilityName
-			or ""
-		local charges = tonumber(entrySettings.Charges or hs.Charges or (type(data) == "table" and data.Charges)) or 1
-		local nodeCharges = entrySettings.NodeCharges or hs.NodeCharges or (type(data) == "table" and data.NodeCharges)
-		if type(nodeCharges) == "table" and type(nodeCharges.Agent) == "string" and type(nodeCharges.Node) == "string" then
-			if isTreeNodeEnabled(nodeCharges.Agent, nodeCharges.Node) and type(nodeCharges.Charges) == "number" then
-				if charges > 1 and nodeCharges.Charges == 1 and cdName ~= "" then
-					cdName = cdName .. "1"
-				end
-				charges = nodeCharges.Charges
-			end
-		end
-		if useCE then
-			charges = tonumber(ceVar.CECharges or entrySettings.CECharges or hs.CECharges) or 1
-			cdName = ceName
-		end
-		return cdName, charges
-	end
-
-	local function isHotbarEntryOnCooldown(entry: any, data: any, cc: any, forceUseCE: boolean?): boolean
-		if not cc or type(cc.Check) ~= "function" then
-			return false
-		end
-		local cdName, charges = resolveEntryCooldownQuery(entry, data, nil, forceUseCE)
+		local charges = useCE and (tonumber(ceVar.CECharges or entrySettings.CECharges or hs.CECharges) or 1) or 1
+		local cdName = (useCE and ceName) or (type(data) == "table" and data.CooldownName) or (type(entry) == "table" and entry.Name) or ""
 		if cdName == "" then
 			return false
 		end
@@ -3580,16 +6271,23 @@ local PVECombat = (function()
 		if not cc or type(cc.Check) ~= "function" then
 			return false
 		end
-		local data: any = nil
+		local cdName = abilityName
+		local charges = 1
 		if ac and type(ac.GetAbilityData) == "function" then
-			local okD, d = pcall(ac.GetAbilityData, ac, abilityName)
-			if okD and type(d) == "table" then
-				data = d
+			local okD, data = pcall(ac.GetAbilityData, ac, abilityName)
+			if okD and type(data) == "table" then
+				local hs = type(data.HotbarSettings) == "table" and data.HotbarSettings or {}
+				local ceName = hs.CECDName
+				local char = LocalPlayer and LocalPlayer.Character
+				local useCE: boolean
+				if forceUseCE ~= nil then
+					useCE = (forceUseCE == true) and (type(ceName) == "string" and ceName ~= "")
+				else
+					useCE = (ceName and char and char:GetAttribute("Energy")) and true or false
+				end
+				charges = useCE and (tonumber(hs.CECharges) or 1) or 1
+				cdName = (useCE and ceName) or data.CooldownName or abilityName
 			end
-		end
-		local cdName, charges = resolveEntryCooldownQuery(nil, data, abilityName, forceUseCE)
-		if cdName == "" then
-			return false
 		end
 		local okCd, cdRes = pcall(function()
 			return (charges > 1 and type(cc.CheckCharges) == "function") and cc:CheckCharges(cdName, charges) or cc:Check(cdName)
@@ -3629,49 +6327,7 @@ local PVECombat = (function()
 
 	sp.COMMIT_SPECS = {
 		DismantleNet = { sec = 1.15, ceSec = 4.25, minSec = 0.28, ceMinSec = 0.55, ignoreEarlyHp = true, aimMode = "Face3D", range = 80, keepGrounded = false },
-		Divinity = { sec = 6.8, ceSec = 11.2, minSec = 0.45, ceMinSec = 0.65, ignoreEarlyHp = true, aimMode = "Face3D", range = 70, keepGrounded = false },
-		Dismantle = { sec = 2.4, ceSec = 2.4, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 42, keepGrounded = true },
-		Dissect = { sec = 1.65, ceSec = 2.5, minSec = 0.32, ceMinSec = 0.36, ignoreEarlyHp = true, aimMode = "Face3D", range = 36, keepGrounded = false },
-		DivergentKick = { sec = 2.1, ceSec = 2.35, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "Face3D", range = 60, keepGrounded = false },
-		Dropkick = { sec = 2.25, ceSec = 2.25, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 42, keepGrounded = false },
-		CursedCross = { sec = 1.25, ceSec = 1.25, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "Face3D", range = 42, keepGrounded = false },
-		Adjourned = { sec = 1.65, ceSec = 1.65, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "Face3D", range = 45, keepGrounded = false },
-		SwallowedFingerBlitz = { sec = 1.9, ceSec = 1.9, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 55, keepGrounded = false },
-		DivineCombo = { sec = 1.85, ceSec = 1.85, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 32, keepGrounded = false },
-		SwordOfExtermination = { sec = 2.2, ceSec = 2.2, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 45, keepGrounded = false },
-		DaburaCombo = { sec = 2.8, ceSec = 2.8, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 36, keepGrounded = false },
-		InfinityBeatdown = { sec = 2.6, ceSec = 2.6, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "Face3D", range = 40, keepGrounded = false },
-		QueensLove = { sec = 3.2, ceSec = 3.2, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "Face3D", range = 45, keepGrounded = false },
-		WaterfowlDance = { sec = 3.4, ceSec = 3.4, minSec = 0.38, ceMinSec = 0.38, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 36, keepGrounded = false },
-		WaterfowlDanceAwaken = { sec = 3.4, ceSec = 3.4, minSec = 0.38, ceMinSec = 0.38, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 36, keepGrounded = false },
-		SukunaRush = { sec = 2.8, ceSec = 2.8, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "Face3D", range = 42, keepGrounded = false },
-		Slice = { sec = 1.65, ceSec = 1.95, minSec = 0.28, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 38, keepGrounded = false },
-		Fool = { sec = 2.4, ceSec = 2.4, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 34, keepGrounded = false },
-		Unleashed = { sec = 2.2, ceSec = 2.2, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 42, keepGrounded = false },
-		RealJujutsuProg = { sec = 2.4, ceSec = 2.4, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 32, keepGrounded = false },
-		LightspeedKick = { sec = 2.8, ceSec = 2.8, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "Face3D", range = 40, keepGrounded = false },
-		LimitBreaker = { sec = 2.6, ceSec = 2.6, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "Face3D", range = 40, keepGrounded = false },
-		SuperCuts = { sec = 2.4, ceSec = 2.4, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 52, keepGrounded = false },
-		ShinjukuBeatdown = { sec = 1.9, ceSec = 1.9, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 38, keepGrounded = false },
-		JogoCombo = { sec = 2.8, ceSec = 2.8, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 36, keepGrounded = false },
-		FrostCombo = { sec = 1.75, ceSec = 1.75, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 34, keepGrounded = false },
-		UraumeIceSkate = { sec = 2.6, ceSec = 2.6, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 40, keepGrounded = false },
-		UraumeSpinKick = { sec = 1.5, ceSec = 1.5, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 32, keepGrounded = false },
-		SkullBreaker = { sec = 2.1, ceSec = 2.1, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 34, keepGrounded = false },
-		ZombieTackle = { sec = 2.6, ceSec = 2.6, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 44, keepGrounded = false },
-		CapitalPunishment = { sec = 2.2, ceSec = 2.2, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 38, keepGrounded = false },
-		SwiftSentence = { sec = 2.5, ceSec = 2.5, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 38, keepGrounded = false },
-		OrderInTheCourt = { sec = 1.9, ceSec = 1.9, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 34, keepGrounded = false },
-		SummaryJudgment = { sec = 2.6, ceSec = 2.6, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 36, keepGrounded = false },
-		GavelUppercut = { sec = 1.8, ceSec = 1.8, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 32, keepGrounded = false },
-		GavelBoom = { sec = 2.2, ceSec = 2.2, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 34, keepGrounded = false },
-		GavelExtend = { sec = 1.45, ceSec = 1.45, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 34, keepGrounded = false },
-		GavelSpin = { sec = 1.8, ceSec = 1.8, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 34, keepGrounded = false },
-		VaultSlash = { sec = 2.2, ceSec = 2.2, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "Face3D", range = 40, keepGrounded = false },
-		RezeSkip = { sec = 1.9, ceSec = 1.9, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "Face3D", range = 45, keepGrounded = false },
-		RezeLeg = { sec = 1.85, ceSec = 1.85, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "Face3D", range = 42, keepGrounded = false },
-		RezeFirestarter = { sec = 1.75, ceSec = 1.75, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 34, keepGrounded = false },
-		RezeHoldStill = { sec = 2.2, ceSec = 2.2, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 34, keepGrounded = false },
+		Divinity = { sec = 0.85, ceSec = 11.2, minSec = 0.25, ceMinSec = 0.65, ignoreEarlyHp = true, aimMode = "Face3D", range = 90, keepGrounded = false },
 		NewShrine = { sec = 6.1, ceSec = 6.1, minSec = 0.55, ceMinSec = 0.55, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 95, keepGrounded = true },
 		ImaginaryPurple = { sec = 2.05, ceSec = 2.05, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "CameraLock", range = 125, keepGrounded = false },
 		HollowPurple200 = { sec = 5.3, ceSec = 5.3, minSec = 0.55, ceMinSec = 0.55, ignoreEarlyHp = true, aimMode = "CameraLock", range = 145, keepGrounded = true },
@@ -3681,22 +6337,22 @@ local PVECombat = (function()
 		MaximumBlue = { sec = 1.65, ceSec = 1.65, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "Face3D", range = 68, keepGrounded = false },
 		UnlimitedVoidNew = { sec = 2.1, ceSec = 2.1, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 42, keepGrounded = true },
 		DontMove = { sec = 0.9, ceSec = 3.3, minSec = 0.22, ceMinSec = 0.45, ignoreEarlyHp = false, ceIgnoreEarlyHp = true, aimMode = "FaceFlat", ceAimMode = "CameraLock", range = 105, keepGrounded = false },
-		Impale = { sec = 1.9, ceSec = 3.2, minSec = 0.32, ceMinSec = 0.42, ignoreEarlyHp = true, aimMode = "Face3D", range = 60, keepGrounded = false },
-		TruePotential = { sec = 2.4, ceSec = 2.8, minSec = 0.32, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 30, keepGrounded = false },
-		BloodManipulation = { sec = 1.95, ceSec = 1.95, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "CameraLock", range = 50, keepGrounded = false },
+		Impale = { sec = 0.9, ceSec = 3.2, minSec = 0.24, ceMinSec = 0.42, ignoreEarlyHp = true, aimMode = "Face3D", range = 75, keepGrounded = false },
+		TruePotential = { sec = 1.2, ceSec = 2.1, minSec = 0.26, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 22, keepGrounded = false },
+		BloodManipulation = { sec = 1.75, ceSec = 1.75, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "CameraLock", range = 95, keepGrounded = false },
 		MultiPiercingBlood = { sec = 1.75, ceSec = 1.75, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "CameraLock", range = 95, keepGrounded = false },
-		SoulShrine = { sec = 1.65, ceSec = 1.65, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "CameraLock", range = 38, keepGrounded = false },
+		SoulShrine = { sec = 1.35, ceSec = 1.35, minSec = 0.26, ceMinSec = 0.26, ignoreEarlyHp = true, aimMode = "CameraLock", range = 38, keepGrounded = false },
 		MeteorRain = { sec = 1.6, ceSec = 2.85, minSec = 0.28, ceMinSec = 0.42, ignoreEarlyHp = true, aimMode = "Face3D", range = 90, keepGrounded = true },
 		IncinerationBeam = { sec = 1.85, ceSec = 1.85, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "CameraLock", range = 85, keepGrounded = false },
 		FrostCalm = { sec = 1.85, ceSec = 1.85, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "CameraLock", range = 65, keepGrounded = false },
 		FrostCalmMax = { sec = 1.9, ceSec = 1.9, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "CameraLock", range = 70, keepGrounded = false },
 		Iceberg = { sec = 3.5, ceSec = 3.5, minSec = 0.40, ceMinSec = 0.40, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 65, keepGrounded = false },
-		IceSheet = { sec = 1.25, ceSec = 1.25, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 40, keepGrounded = true },
-		Batto = { sec = 1.8, ceSec = 1.8, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 36, keepGrounded = false },
+		IceSheet = { sec = 1.0, ceSec = 1.0, minSec = 0.24, ceMinSec = 0.24, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 40, keepGrounded = true },
+		Batto = { sec = 1.6, ceSec = 1.6, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 36, keepGrounded = false },
 		SwiftCuts = { sec = 1.4, ceSec = 1.4, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 28, keepGrounded = false },
-		Superslash = { sec = 1.8, ceSec = 1.8, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 32, keepGrounded = false },
+		Superslash = { sec = 1.35, ceSec = 1.35, minSec = 0.26, ceMinSec = 0.26, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 32, keepGrounded = false },
 		KillingIntent = { sec = 1.7, ceSec = 1.7, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "Face3D", range = 70, keepGrounded = false },
-		HigurumaExecution = { sec = 2.4, ceSec = 2.4, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 32, keepGrounded = false },
+		HigurumaExecution = { sec = 1.9, ceSec = 1.9, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 28, keepGrounded = false },
 		EsoWingSweep = { sec = 1.5, ceSec = 1.5, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "CameraLock", range = 65, keepGrounded = false },
 		LapseBlue = { sec = 1.35, ceSec = 1.35, minSec = 0.26, ceMinSec = 0.26, ignoreEarlyHp = true, aimMode = "CameraLock", range = 65, keepGrounded = false },
 		ReversalRed = { sec = 1.5, ceSec = 1.5, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "CameraLock", range = 75, keepGrounded = false },
@@ -3706,24 +6362,11 @@ local PVECombat = (function()
 	sp.GROUND_ONLY_SKILLS = {
 		NewShrine = true,
 		UnlimitedVoidNew = true,
-		UnlimitedVoid = true,
-		DaburaDomain = true,
-		SeniorDomain = true,
-		AuthenticMutualLove = true,
-		DeadlySentencing = true,
 		Dismantle = true,
 		MeteorRain = true,
 		JogoBeams = true,
 		Icefall = true,
 		IceSheet = true,
-		IceFormation = true,
-		YujiPillar = true,
-		WebCleaveProg = true,
-		SlipperyFloor = true,
-		RedCounterProg = true,
-		RedCounter = true,
-		MahoragaSummoning = true,
-		RuthlessCrush = true,
 		TojiDashHit = true,
 		IsohPull = true,
 		ShadowDig = true,
@@ -3750,8 +6393,6 @@ local PVECombat = (function()
 		HollowPurple = 0.55,
 		ImaginaryPurple = 0.42,
 		ReversalRed = 0.40,
-		SteelBreaker = 0.65,
-		GavelThrows = 0.45,
 		Chant = 4.65,
 	}
 
@@ -3777,102 +6418,6 @@ local PVECombat = (function()
 		DismantleNet = true,
 		Divinity = true,
 		Impale = true,
-		Gridlock = true,
-		Flatline = true,
-		Cyberpsychosis = true,
-		SwallowedFingerBlitz = true,
-		SwallowedFingerBeam = true,
-		SwallowedFingerSpiritBall = true,
-		PolyAI = true,
-		WorldCuttingSlam = true,
-		AmericanFuga = true,
-		SeniorRed = true,
-		SeniorBlue = true,
-		SeniorPurple = true,
-		KechizuBloodSpit = true,
-		KechizuBloodBeam = true,
-		MiniUzumaki = true,
-		NailVolley = true,
-		IceDaggers = true,
-		Iceberg = true,
-		VolcanicEruption = true,
-		JogoBeams = true,
-		CorruptedDogs = true,
-		Elephant = true,
-		MaxNue = true,
-		Dropkick = true,
-		DivergentKick = true,
-		Dissect = true,
-		Adjourned = true,
-		GavelThrows = true,
-		SustainedThrow = true,
-		RezeBombsAway = true,
-		RezeSkip = true,
-		RezeFirestarter = true,
-		RezeHoldStill = true,
-		RezeFingers = true,
-		RezeLeg = true,
-		RezeHead = true,
-		CarInCat = true,
-		CursedCross = true,
-		CursedSpiral = true,
-		IsohPull = true,
-		TojiRock = true,
-		EsoRotShot = true,
-		EsoNeedleVolley = true,
-		EsoBloodRain = true,
-	}
-
-	-- True ranged projectile/beam/zone commits that stay in medium-ranged band rather than close-sticking behind the target
-	sp.RANGED_COMMIT_SKILLS = {
-		HollowPurple200 = true,
-		ImaginaryPurple = true,
-		HollowPurpleNew = true,
-		HollowPurple = true,
-		MaximumRed = true,
-		DontMove = true,
-		MultiPiercingBlood = true,
-		LapseBlue = true,
-		ReversalRed = true,
-		IncinerationBeam = true,
-		FrostCalm = true,
-		FrostCalmMax = true,
-		DismantleNet = true,
-		Gridlock = true,
-		Flatline = true,
-		Cyberpsychosis = true,
-		SwallowedFingerBeam = true,
-		SwallowedFingerSpiritBall = true,
-		PolyAI = true,
-		AmericanFuga = true,
-		SukunaFurnace = true,
-		SeniorRed = true,
-		SeniorBlue = true,
-		SeniorPurple = true,
-		KechizuBloodSpit = true,
-		KechizuBloodBeam = true,
-		MiniUzumaki = true,
-		NailVolley = true,
-		IceDaggers = true,
-		Iceberg = true,
-		JogoBeams = true,
-		Elephant = true,
-		MaxNue = true,
-		DivineDogs = true,
-		GammaToad = true,
-		GavelThrows = true,
-		SustainedThrow = true,
-		RezeBombsAway = true,
-		RezeFingers = true,
-		RezeHead = true,
-		CarInCat = true,
-		EsoRotShot = true,
-		EsoNeedleVolley = true,
-		EsoBloodRain = true,
-		EsoWingSweep = true,
-		CursedSpiral = true,
-		IsohPull = true,
-		TojiRock = true,
 	}
 
 	function sp.clearTempCamLock()
@@ -3900,11 +6445,9 @@ local PVECombat = (function()
 		rt.skillCommitStartHp = 0
 		rt.skillCommitSkill = ""
 		rt.skillCommitIgnoreEarlyHp = false
-		rt.skillCommitIsRanged = false
 		rt.skillCommitAimMode = "None"
 		rt.skillCommitRange = 24
 		rt.skillCommitKeepGrounded = false
-		rt.skillCommitAnimNames = {}
 		sp.clearTempCamLock()
 	end
 
@@ -3925,22 +6468,17 @@ local PVECombat = (function()
 				keepGrounded = spec.keepGrounded == true,
 			}
 		end
-		local sec = 0.65
-		local isDashOrVel = false
+		local sec = 0.42
 		if type(data) == "table" then
 			local explicit = tonumber(data.HitTime or data.AttackTime or data.StartUp or data.WindUp)
 			if explicit and explicit > 0 then
-				sec = explicit + 0.25
+				sec = explicit + 0.14
 			elseif type(data.Animations) == "table" then
-				for _, key in ipairs({
-					"Release", "StartUp", "Startup", "Start", "MeleeStart", "WindUp", "Cast", "Pull",
-					"Slash", "Kick", "Punch", "Dance", "Rush", "Lunge", "Strike", "Combo", "Leap",
-					"Spin", "Blitz", "User", "Main", "Attack", "Attack1", "Barrage", "Shot", "Throw", "Slam", "Hold", "Hit",
-				}) do
+				for _, key in ipairs({ "Release", "StartUp", "Startup", "Start", "MeleeStart", "WindUp", "Cast", "Pull" }) do
 					local anim = data.Animations[key]
 					local len = type(anim) == "table" and tonumber(anim.Length) or nil
 					if len and len > 0 then
-						sec = math.max(sec, math.min(len * 0.72 + 0.16, 3.2))
+						sec = math.max(sec, len * 0.72 + 0.12)
 					end
 				end
 			end
@@ -3949,17 +6487,15 @@ local PVECombat = (function()
 				sec = math.max(sec, math.min(maxHold * 0.85, 1.35) + 0.35)
 			end
 			if data.KeepVelocity == true then
-				isDashOrVel = true
-				sec += 0.20
+				sec += 0.10
 			end
 		end
-		local clampedSec = math.clamp(sec, 0.35, 3.2)
 		return {
-			sec = clampedSec,
-			minSec = 0.26,
-			ignoreEarlyHp = (sp.CAMERA_AIM_SKILLS[lookup] == true) or isDashOrVel or clampedSec >= 0.9,
+			sec = math.clamp(sec, 0.28, 2.25),
+			minSec = 0.18,
+			ignoreEarlyHp = sp.CAMERA_AIM_SKILLS[lookup] == true,
 			aimMode = sp.CAMERA_AIM_SKILLS[lookup] and "Face3D" or "FaceFlat",
-			range = sp.CAMERA_AIM_SKILLS[lookup] and 65 or 30,
+			range = sp.CAMERA_AIM_SKILLS[lookup] and 65 or 26,
 			keepGrounded = sp.GROUND_ONLY_SKILLS[lookup] == true,
 		}
 	end
@@ -3980,22 +6516,9 @@ local PVECombat = (function()
 		rt.skillCommitStartHp = rt.activeTargetHp or 0
 		rt.skillCommitSkill = (isPurple200 and "HollowPurple200") or (useCE and (skillName .. " (CE)") or skillName)
 		rt.skillCommitIgnoreEarlyHp = spec.ignoreEarlyHp
-		rt.skillCommitIsRanged = (sp.RANGED_COMMIT_SKILLS[skillName] == true) or (skillName == "Divinity" and useCE == true)
 		rt.skillCommitAimMode = spec.aimMode
 		rt.skillCommitRange = spec.range
 		rt.skillCommitKeepGrounded = spec.keepGrounded
-		local animSet: { [string]: boolean } = {}
-		if type(data) == "table" and type(data.Animations) == "table" then
-			for k, v in pairs(data.Animations) do
-				local kl = string.lower(tostring(k))
-				if string.find(kl, "victim", 1, true) == nil and string.find(kl, "camera", 1, true) == nil and kl ~= "idle" then
-					if type(v) == "table" and type(v.Name) == "string" and v.Name ~= "" then
-						animSet[string.lower(v.Name)] = true
-					end
-				end
-			end
-		end
-		rt.skillCommitAnimNames = animSet
 	end
 
 	function sp.readStores()
@@ -4022,63 +6545,6 @@ local PVECombat = (function()
 	end
 
 	local evalTargetDamageFn: ((any, number) -> (boolean, boolean, string, boolean, boolean))? = nil
-
-	function sp.hasCombatState(stateKey: string): boolean
-		return hasActiveState(stateKey)
-	end
-
-	local function isInterruptAnimName(low: string): boolean
-		return string.find(low, "daburadomain", 1, true) ~= nil
-			or string.find(low, "gojospawnanim", 1, true) ~= nil
-			or string.find(low, "shadowdig", 1, true) ~= nil
-			or string.find(low, "mahoragaroar", 1, true) ~= nil
-			or string.find(low, "worldcuttingslashhandsign", 1, true) ~= nil
-			or string.find(low, "fingerbearerwombspit", 1, true) ~= nil
-			or string.find(low, "weeklyfingerbearerwombland", 1, true) ~= nil
-			or string.find(low, "bloodmoondive", 1, true) ~= nil
-			or string.find(low, "esovow", 1, true) ~= nil
-			or string.find(low, "mahoragawheel", 1, true) ~= nil
-			or string.find(low, "rctreset", 1, true) ~= nil
-	end
-
-	function sp.isTargetInterruptOpen(target: any): boolean
-		if type(target) ~= "table" or not target.model or typeof(target.model) ~= "Instance" then
-			return false
-		end
-		local m = target.model
-		if m:FindFirstChild("EsoVowPulse") ~= nil then
-			return true
-		end
-		for _, attrName in ipairs({ "WeeklyGojoRCT", "WeeklyDaburaSign", "WeeklySukunaShrine" }) do
-			local v = m:GetAttribute(attrName)
-			if v ~= nil and v ~= false then
-				return true
-			end
-		end
-		local nc = resolveNpcConstants()
-		local actAnim = m:GetAttribute(nc.ActionAnimationAttribute or "NPCActionAnimation")
-		if type(actAnim) == "string" and actAnim ~= "" and isInterruptAnimName(string.lower(actAnim)) then
-			return true
-		end
-		local tHum = target.hum or m:FindFirstChildOfClass("Humanoid")
-		if tHum then
-			local anim = tHum:FindFirstChildOfClass("Animator")
-			if anim then
-				local okTr, tracks = pcall(anim.GetPlayingAnimationTracks, anim)
-				if okTr and type(tracks) == "table" then
-					for _, tr in ipairs(tracks) do
-						if tr.IsPlaying then
-							local animName = (tr.Animation and tr.Animation.Name) or tr.Name or ""
-							if isInterruptAnimName(string.lower(animName)) then
-								return true
-							end
-						end
-					end
-				end
-			end
-		end
-		return false
-	end
 
 	function sp.getSpecialContext(ac: any, cc: any, hc: any, target: any, groundY: number, now: number): { [string]: any }
 		sp.readStores()
@@ -4117,20 +6583,10 @@ local PVECombat = (function()
 		end
 		rt.energyEmpowered = empowered
 		local bars = empowered and 6 or math.floor((meter + 0.005) / (100 / 6))
-		local lockedSkills: { [string]: boolean } = {}
 		if rt.hotbarStoreRef and type(rt.hotbarStoreRef.GetState) == "function" then
 			local okH, hst = pcall(rt.hotbarStoreRef.GetState, rt.hotbarStoreRef)
-			if okH and type(hst) == "table" then
-				if type(hst.EnergyBars) == "number" then
-					bars = math.max(bars, hst.EnergyBars)
-				end
-				if type(hst.LockedSkills) == "table" then
-					for k, v in pairs(hst.LockedSkills) do
-						if v == true and type(k) == "string" then
-							lockedSkills[k] = true
-						end
-					end
-				end
+			if okH and type(hst) == "table" and type(hst.EnergyBars) == "number" then
+				bars = math.max(bars, hst.EnergyBars)
 			end
 		end
 		local agent = (ac and type(ac.CurrentAgent) == "string" and ac.CurrentAgent) or tostring(GameBridge:GetDataKey("Agent") or "")
@@ -4140,49 +6596,11 @@ local PVECombat = (function()
 			or (char and (char:GetAttribute("Awakened") == true or char:GetAttribute("AwakeningActive") == true)) == true
 		-- Strict rule: NEVER inspect or activate Special/Energy in Base; only in Awakening AND after bar turns Black Flash (empowered)
 		local allowSpecial = (awActive == true) and (empowered == true)
-		local ceSwapLocked = (LocalPlayer ~= nil and (LocalPlayer:GetAttribute("CESwapLock") ~= nil or LocalPlayer:GetAttribute("TojiCESwapLocked") ~= nil)) == true
-		if not ceSwapLocked and agent ~= "" then
-			local stData = getSkillTreeData()
-			if stData and type(stData.LocksCursedEnergy) == "function" then
-				local okLk, lk = pcall(stData.LocksCursedEnergy, agent, function(nId)
-					return isTreeNodeEnabled(agent, nId)
-				end)
-				if okLk and lk == true then
-					ceSwapLocked = true
-				end
-			end
-		end
+		local ceSwapLocked = (LocalPlayer and LocalPlayer:GetAttribute("CESwapLock") ~= nil) == true
 		local chantCount = math.max((LocalPlayer and tonumber(LocalPlayer:GetAttribute("GojoNewChantCount"))) or 0, hudChantCount)
 		local maxBlueOrbActive = (LocalPlayer and LocalPlayer:GetAttribute("MaxBlueOrb") ~= nil) == true
-		local toadCannonReady = (char and char:GetAttribute("GardenToadCannon") ~= nil) == true
-		local toadActive = toadCannonReady or ((LocalPlayer and (LocalPlayer:GetAttribute("ToadActive") ~= nil or LocalPlayer:GetAttribute("GammaToad") ~= nil)) == true)
-		local gardenCasterActive = (char and char:GetAttribute("ChimeraGardenCaster") ~= nil) == true
+		local toadActive = (LocalPlayer and (LocalPlayer:GetAttribute("ToadActive") ~= nil or LocalPlayer:GetAttribute("GammaToad") ~= nil)) == true
 		local legDisabled = ((LocalPlayer and LocalPlayer:GetAttribute("IsLegDisabled") == true) or (char and char:GetAttribute("IsLegDisabled") == true)) == true
-		local esoDecayReady = false
-		if agent == "Eso" and type(target) == "table" and target.model and target.root then
-			local stacks = tonumber(target.model:GetAttribute("EsoInfection")) or 0
-			if stacks >= 2 then
-				local _, myHrp = GameBridge:GetCharacterParts()
-				local range = 45
-				if not rt.augmentQueryRef and not GameBridge:IsUiBuildMode() then
-					local rsShared = ReplicatedStorage:FindFirstChild("Shared")
-					local uFolder = rsShared and rsShared:FindFirstChild("Utility")
-					local aqInst = uFolder and uFolder:FindFirstChild("AugmentQuery")
-					if aqInst then
-						rt.augmentQueryRef = GameBridge:SafeRequireTimed(aqInst, 0.2)
-					end
-				end
-				if type(rt.augmentQueryRef) == "table" and type(rt.augmentQueryRef.Has) == "function" then
-					local okAq, hasAug = pcall(rt.augmentQueryRef.Has, LocalPlayer, "RevealingOnesHand")
-					if okAq and hasAug == true then
-						range = 120
-					end
-				end
-				if myHrp and (target.root.Position - myHrp.Position).Magnitude <= range then
-					esoDecayReady = true
-				end
-			end
-		end
 
 		-- Detect active FX belonging to us (MaxBlueOrb, GammaToad, Incomplete Shrine)
 		local shrineFxActive = false
@@ -4241,16 +6659,10 @@ local PVECombat = (function()
 			energyAttr = (char and char:GetAttribute("Energy") == true) or false,
 			energyEmpowered = empowered,
 			ceSwapLocked = ceSwapLocked,
-			lockedSkills = lockedSkills,
 			chantCount = chantCount,
-			chantReady = (now >= (rt.slotFailUntil["Chant"] or 0))
-				and (now >= (rt.serverFailedAt["Chant"] or 0))
-				and ((ac and cc and not isAbilityOnCooldown(ac, cc, "Chant")) or false),
+			chantReady = (ac and cc and not isAbilityOnCooldown(ac, cc, "Chant")) or false,
 			maxBlueOrbActive = maxBlueOrbActive,
 			toadActive = toadActive,
-			toadCannonReady = toadCannonReady,
-			gardenCasterActive = gardenCasterActive,
-			esoDecayReady = esoDecayReady,
 			legDisabled = legDisabled,
 			shrineWindowActive = shrineWindowActive,
 			inDomain = inDomain,
@@ -4260,8 +6672,6 @@ local PVECombat = (function()
 			hudEnergyToggled = rt.hudEnergyToggled,
 			targetRagdollOrDown = liveRagdoll,
 			targetGetUpIFrame = liveGetUp,
-			ccLockMode = (cfg.CCLockMode == true),
-			targetInterruptOpen = sp.isTargetInterruptOpen(target),
 			reserveBars = 0,
 			hotbarFlags = {},
 		}
@@ -4370,12 +6780,6 @@ local PVECombat = (function()
 		NewShrine = true,
 		Divinity = true,
 		DismantleNet = true,
-		Dismantle = true,
-		Slice = true,
-		OldSlice = true,
-		Unleashed = true,
-		WebCleaveProg = true,
-		SukunaFurnace = true,
 		MaximumBlue = true,
 		MaximumRed = true,
 		HollowPurple = true,
@@ -4384,160 +6788,72 @@ local PVECombat = (function()
 		ImaginaryPurple = true,
 		UnlimitedVoidNew = true,
 		UnlimitedVoid = true,
-		LapseBlue = true,
-		ReversalRed = true,
-		Limitless = true,
-		MaximumOutputBlue = true,
-		ScorchingStep = true,
-		IncinerationBeam = true,
-		EmberInsects = true,
-		VolcanicEruption = true,
-		JogoBeams = true,
 		MeteorRain = true,
-		JogoHands = true,
 		Impale = true,
-		SwordOfExtermination = true,
-		SkullBreaker = true,
-		DivineCombo = true,
+		LapseBlue = true,
 		GavelUppercut = true,
-		GavelBoom = true,
-		GavelExtend = true,
-		GavelSpin = true,
-		GavelThrows = true,
-		Adjourned = true,
-		SustainedThrow = true,
-		VaultSlash = true,
-		SwiftSentence = true,
 		Superslash = true,
-		SuperCuts = true,
-		SuperLionsSong = true,
-		FinalVow = true,
-		RisingStar = true,
-		LionsSong = true,
-		QuickdrawProg = true,
-		DropKick = true,
-		Dropkick = true,
-		SweepKick = true,
-		GroundPound = true,
-		RibBreaker = true,
-		TojiRock = true,
-		IsohSpin = true,
-		BrokenCloudTp = true,
 		IsohNCCombo = true,
 		IsohPull = true,
 		TendrilBarrage = true,
 		EsoTendrilBarrage = true,
 		BloodRain = true,
 		EsoBloodRain = true,
-		EsoRotShot = true,
-		EsoNeedleVolley = true,
-		EsoWaspSting = true,
-		EsoWingSweep = true,
-		EsoDecay = true,
 		BlitzRush = true,
 		FingerBearerBlitzRush = true,
-		SwallowedFingerBlitzRush = true,
-		SwallowedFingerBeam = true,
-		SwallowedFingerSpiritBall = true,
-		SwallowedFingerBlitz = true,
-		SwallowedFingerCELunge = true,
-		MegaLeap = true,
-		MegaSpin = true,
 		MegaBarrage = true,
-		MaleniaKick = true,
-		MaleniaUpslashDownslash = true,
-		WaterfowlDance = true,
-		WaterfowlDanceAwaken = true,
+		FinalVow = true,
+		RisingStar = true,
+		LionsSong = true,
+		QuickdrawProg = true,
+		SuperCuts = true,
+		SuperLionsSong = true,
+		DropKick = true,
+		Dropkick = true,
+		SweepKick = true,
+		GroundPound = true,
+		MaximumOutputBlue = true,
+		Dismantle = true,
+		WebCleaveProg = true,
 		TruePotential = true,
 		MaxNue = true,
-		DoggyDash = true,
-		newNue = true,
-		ShadowDig = true,
-		BullAttack = true,
-		CorruptedDogs = true,
-		ChimeraShadowGarden = true,
-		ChimeraGardenRecast = true,
-		Elephant = true,
-		FrostCombo = true,
 		FrostCalm = true,
 		FrostCalmMax = true,
-		IceDaggers = true,
-		IceFormation = true,
-		Icefall = true,
-		UraumeIceSkate = true,
 		IceSheet = true,
 		Iceberg = true,
+		IncinerationBeam = true,
 		BloodManipulation = true,
 		MultiPiercingBlood = true,
-		CursedSweep = true,
-		ShinjukuBeatdown = true,
-		YujiPillar = true,
+		ChimeraShadowGarden = true,
+		Elephant = true,
 		SoulShrine = true,
-		CyberwareMalfunction = true,
-		Flatline = true,
-		Cyberpsychosis = true,
-		Gridlock = true,
-		KillingIntent = true,
-		DaburaTechniqueReversal = true,
-		BeyondLight = true,
-		SuperBlackHole = true,
-		KechizuBloodSpit = true,
-		KechizuBloodBeam = true,
-		KechizuBloodRush = true,
-		MiniUzumaki = true,
-		KenjakuCurse = true,
-		NailVolley = true,
-		RisingHammer = true,
-		NailDown = true,
-		Facebreaker = true,
-		RezeBombsAway = true,
-		RezeSkip = true,
-		RezeFirestarter = true,
-		RezeHoldStill = true,
-		RezeFingers = true,
-		RezeLeg = true,
-		RezeHead = true,
-		RezeFestival = true,
-		SeniorRed = true,
-		SeniorBlue = true,
-		SeniorPurple = true,
-		SeniorDomain = true,
-		PolyAI = true,
-		WorldCuttingSlam = true,
-		AmericanFuga = true,
-		BenevolentShrine = true,
-		CarInCat = true,
-		WatchOut = true,
-		BoxingGlove = true,
-		SlapHand = true,
-		SlipperyFloor = true,
-		SuperJump = true,
-		CursedCross = true,
-		QueensGrasp = true,
-		CursedFlurry = true,
-		SteelBreaker = true,
-		ThinIceBreaker = true,
-		CursedSpiral = true,
-		CursedBarrage = true,
-		DivergentExplosion = true,
-		Dissect = true,
-		Beatdown = true,
-		Uppershot = true,
+		SukunaFurnace = true,
 	}
 
 	local RAGDOLL_WHIFF_SKILLS: { [string]: boolean } = {
-		Fool = true,
+		Slice = true,
+		OldSlice = true,
+		Spider = true,
+		Unleashed = true,
 		ComboOnslaught = true,
 		InfinityBeatdown = true,
 		AwakenedRedReversal = true,
 		HigurumaExecution = true,
 		TojiDashHit = true,
-		SwallowedFingerStompyGrab = true,
-		MaleniaGrab = true,
-		UnderArrest = true,
-		Defibrillator = true,
-		RuthlessCrush = true,
-		DivergentKick = true,
+		Batto = true,
+		SwiftCuts = true,
+		KillingIntent = true,
+		JudgementSlashes = true,
+		SeveringFang = true,
+		SuperhumanStrength = true,
+		DaburaCombo = true,
+		LightspeedKick = true,
+		LimitBreaker = true,
+		ShinjukuBeatdown = true,
+		TakabaRush = true,
+		EruptingRush = true,
+		ToadLift = true,
+		SnakeAttack = true,
 		OrderInTheCourt = true,
 		SummaryJudgment = true,
 		CapitalPunishment = true,
@@ -4552,11 +6868,10 @@ local PVECombat = (function()
 		IsDomain = true,
 	}
 
-	local function tableHasRagdollBypassTag(tbl: any, depth: number?): boolean
+	local function tableHasRagdollBypassTag(tbl: any): boolean
 		if type(tbl) ~= "table" then
 			return false
 		end
-		local d = depth or 0
 		for k, v in pairs(tbl) do
 			if type(k) == "string" and RAGDOLL_BYPASS_TAGS[k] then
 				if k == "HitRagdollKnockbackDistance" then
@@ -4568,10 +6883,6 @@ local PVECombat = (function()
 				end
 			elseif type(v) == "string" and RAGDOLL_BYPASS_TAGS[v] then
 				return true
-			elseif d < 2 and type(v) == "table" then
-				if tableHasRagdollBypassTag(v, d + 1) then
-					return true
-				end
 			end
 		end
 		return false
@@ -4620,23 +6931,6 @@ local PVECombat = (function()
 		if ctx.legDisabled and (sName == "LightspeedKick" or sName == "LimitBreaker") then
 			return nil
 		end
-		if type(ctx.lockedSkills) == "table" and ctx.lockedSkills[sName] == true then
-			return nil
-		end
-		if type(ctx.agent) == "string" and ctx.agent ~= "" then
-			local stData = getSkillTreeData()
-			if stData and type(stData.LocksSkill) == "function" then
-				local okLs, isLocked = pcall(stData.LocksSkill, ctx.agent, sName, function(nId)
-					return isTreeNodeEnabled(ctx.agent, nId)
-				end)
-				if okLs and isLocked == true then
-					return nil
-				end
-			end
-		end
-		if sName == "EsoDecay" and not ctx.esoDecayReady then
-			return nil
-		end
 
 		if isDomainSkillEntry(entry, data) then
 			local allowDom, domScore, domLabel = sp.canUseDomainVariant(entry, data, ctx, cc)
@@ -4668,16 +6962,6 @@ local PVECombat = (function()
 		local ceReady = (ctx.allowSpecial == true) and hasCE and (not ctx.ceSwapLocked) and not isHotbarEntryOnCooldown(entry, data, cc, true)
 		local groundReq = (sp.GROUND_ONLY_SKILLS[sName] == true)
 			or (type(data) == "table" and (data.NoAir == true or data.GroundedOnly == true))
-		if sName == "IceSheet" then
-			local myChar = LocalPlayer and LocalPlayer.Character
-			if myChar and myChar:GetAttribute("IceSheetWall") ~= nil then
-				groundReq = false
-			end
-		elseif sName == "IceFormation" and isTreeNodeEnabled("Uraume", "Node4") then
-			groundReq = false
-		elseif sName == "RuthlessCrush" and isTreeNodeEnabled("Yuta", "Node8") then
-			groundReq = false
-		end
 
 		if sp.GROUND_SHORT_RANGE_SKILLS[sName] and ctx.targetAirDeltaY > 22 then
 			return nil
@@ -4871,21 +7155,12 @@ local PVECombat = (function()
 				score = ctx.targetLowExec and 995 or 935, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
 				label = "Executioner's Sword",
 			}
-		elseif sName == "SnakeAttack" and (ctx.toadActive or ctx.toadCannonReady) and baseReady then
+		elseif sName == "SnakeAttack" and ctx.toadActive and baseReady then
 			return {
 				slot = slot, entry = entry, data = data, skillName = sName,
 				score = 930, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
 				label = "Gamma Toad Cannon",
 			}
-		elseif sName == "SustainedThrow" and baseReady then
-			local myChar = LocalPlayer and LocalPlayer.Character
-			if myChar and myChar:GetAttribute("HigurumaSustainedOut") ~= nil then
-				return {
-					slot = slot, entry = entry, data = data, skillName = sName,
-					score = 935, wantEnergy = false, groundRequired = false, isPurple200 = false,
-					label = "Sustained Recast",
-				}
-			end
 		elseif sName == "Superslash" and baseReady then
 			return {
 				slot = slot, entry = entry, data = data, skillName = sName,
@@ -4994,19 +7269,6 @@ local PVECombat = (function()
 		return nil
 	end
 
-	local CC_LOCK_SKILLS: { [string]: boolean } = {
-		FrostCalmMax = true,
-		FrostCalm = true,
-		IceSheet = true,
-		Iceberg = true,
-		DontMove = true,
-		LapseBlue = true,
-		SuperBlackHole = true,
-		TruePotential = true,
-		HigurumaExecution = true,
-		WebCleaveProg = true,
-	}
-
 	function sp.scoreSlotCandidate(slot: number, entry: any, data: any, ctx: { [string]: any }, cc: any, now: number): { [string]: any }?
 		local cand = scoreSlotCandidateInner(slot, entry, data, ctx, cc, now)
 		if not cand then
@@ -5029,18 +7291,6 @@ local PVECombat = (function()
 				return nil
 			end
 		end
-		if ctx and ctx.ccLockMode == true then
-			if CC_LOCK_SKILLS[cand.skillName] then
-				if cand.skillName == "DontMove" and not cand.wantEnergy then
-					cand.score = (cand.score or 0) + 135
-				else
-					cand.score = (cand.score or 0) + 165
-				end
-			end
-			if ctx.targetInterruptOpen == true then
-				cand.score = (cand.score or 0) + 180
-			end
-		end
 		return cand
 	end
 
@@ -5054,7 +7304,7 @@ local PVECombat = (function()
 		for slot = 1, maxSlots do
 			local entry = hotbar[slot]
 			if type(entry) == "table" and (entry.Type == "Skill" or entry.Type == "Tool") and not entry.Locked and type(entry.Name) == "string" and entry.Name ~= "" then
-				if now >= (rt.slotFailUntil[slot] or 0) and now >= (rt.serverFailedAt[entry.Name] or 0) then
+				if now >= (rt.slotFailUntil[slot] or 0) then
 					local data: any = nil
 					if entry.Type == "Skill" and ac and type(ac.GetAbilityData) == "function" then
 						local okD, d = pcall(ac.GetAbilityData, ac, entry.Name)
@@ -5226,7 +7476,7 @@ local PVECombat = (function()
 		end
 
 		local isRagdoll = (model:GetAttribute("Ragdoll") == true)
-			or (hum ~= nil and hum:GetAttribute("Ragdoll") == true)
+			or (model:GetAttribute(nc.PhysicsControlledAttribute or "NPCPhysicsControlled") == true)
 			or (model:GetAttribute("BoneRagdollRoot") ~= nil and model:GetAttribute("BoneRagdollRoot") ~= false)
 		if not isRagdoll and type(model.HasTag) == "function" then
 			local okTag, hasBR = pcall(model.HasTag, model, "BoneRagdoll")
@@ -5238,6 +7488,8 @@ local PVECombat = (function()
 			local okSt, hState = pcall(hum.GetState, hum)
 			if okSt and (
 				hState == Enum.HumanoidStateType.Ragdoll
+				or hState == Enum.HumanoidStateType.FallingDown
+				or hState == Enum.HumanoidStateType.GettingUp
 				or hum.PlatformStand == true
 			) then
 				isRagdoll = true
@@ -5265,22 +7517,6 @@ local PVECombat = (function()
 
 	evalTargetDamageFn = sp.evaluateTargetDamageability
 
-	function sp.aimCameraLineThroughChar(hrp: BasePart, aimPos: Vector3, cam: Camera?)
-		local c = cam or Workspace.CurrentCamera
-		if not c or c.CameraType == Enum.CameraType.Scriptable or not hrp then
-			return
-		end
-		local toAimXZ = Vector3.new(aimPos.X - hrp.Position.X, 0, aimPos.Z - hrp.Position.Z)
-		local flatDir = toAimXZ.Magnitude > 0.15 and toAimXZ.Unit or hrp.CFrame.LookVector
-		local camDist = math.clamp((c.CFrame.Position - hrp.Position).Magnitude, 8.5, 13.5)
-		local camPos = Vector3.new(hrp.Position.X - flatDir.X * camDist, hrp.Position.Y + 4.0, hrp.Position.Z - flatDir.Z * camDist)
-		if (aimPos - camPos).Magnitude > 0.2 then
-			pcall(function()
-				c.CFrame = CFrame.lookAt(camPos, aimPos)
-			end)
-		end
-	end
-
 	function sp.aimForTarget(hrp: BasePart, target: any, aimMode: string, isPurple200: boolean?, skillName: string?)
 		local aimPart = sp.getTargetAimPart(target)
 		if not hrp or not aimPart then
@@ -5294,10 +7530,14 @@ local PVECombat = (function()
 				hrp.CFrame = CFrame.lookAt(hrp.Position, flatLook)
 			end
 		end
-		local cleanSkill = string.gsub(skillName or "", " %(CE%)$", "")
-		local wantsCam = (aimMode == "CameraLock") or isPurple200 or (sp.CAMERA_AIM_SKILLS[cleanSkill] == true)
+		local wantsCam = (aimMode == "CameraLock") or isPurple200 or (sp.CAMERA_AIM_SKILLS[skillName or ""] == true)
 		if wantsCam then
-			sp.aimCameraLineThroughChar(hrp, aimPos, Workspace.CurrentCamera)
+			local cam = Workspace.CurrentCamera
+			if cam and cam.CameraType ~= Enum.CameraType.Scriptable then
+				pcall(function()
+					cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aimPos)
+				end)
+			end
 			if (aimMode == "CameraLock" or isPurple200) and not isDeltaXMobile() then
 				local ccCtrl = getCombatController("Character/CharacterController")
 				local ch = ccCtrl and ccCtrl.CameraHandler
@@ -5315,58 +7555,24 @@ local PVECombat = (function()
 		if rt.lastHoverActive then
 			destroyHoverStabilizer()
 		end
-		local hipOffset = (hum.HipHeight > 0 and (hrp.Size.Y * 0.5 + hum.HipHeight)) or 3.0
-		local standY = math.clamp(groundY + hipOffset, groundY + 2.2, groundY + 4.2)
+		local standY = groundY + ((hum.HipHeight > 0 and (hrp.Size.Y * 0.5 + hum.HipHeight)) or 3.0)
+		standY = math.clamp(standY, groundY + 2.2, groundY + 4.2)
 		if hum.FloorMaterial ~= Enum.Material.Air and math.abs(hrp.Position.Y - standY) <= 4.5 then
-			rt.groundSnapAt = 0
 			return true
 		end
 		local aimPart = sp.getTargetAimPart(target)
-		local destX, destZ = hrp.Position.X, hrp.Position.Z
+		local destPos = Vector3.new(hrp.Position.X, standY, hrp.Position.Z)
 		if aimPart then
 			local tPos = aimPart.Position
 			local flat = Vector3.new(hrp.Position.X - tPos.X, 0, hrp.Position.Z - tPos.Z)
 			local dHoriz = flat.Magnitude
 			local dir = dHoriz > 0.2 and flat.Unit or Vector3.new(0, 0, 1)
 			local desiredHoriz = math.clamp(dHoriz, 6.0, 26.0)
-			destX = tPos.X + dir.X * desiredHoriz
-			destZ = tPos.Z + dir.Z * desiredHoriz
+			destPos = Vector3.new(tPos.X + dir.X * desiredHoriz, standY, tPos.Z + dir.Z * desiredHoriz)
 		end
-		local rp = RaycastParams.new()
-		rp.FilterType = Enum.RaycastFilterType.Exclude
-		local exList: { Instance } = { hrp.Parent :: Instance }
-		for _, fn in ipairs({ "Living", "Effects", "Debris", "HitboxParts", "Projectiles" }) do
-			local f = Workspace:FindFirstChild(fn)
-			if f then
-				table.insert(exList, f)
-			end
-		end
-		rp.FilterDescendantsInstances = exList
-		local rayHit = Workspace:Raycast(Vector3.new(destX, groundY + 14, destZ), Vector3.new(0, -60, 0), rp)
-		local destGroundY = rayHit and rayHit.Position.Y or groundY
-		standY = math.clamp(destGroundY + hipOffset, destGroundY + 2.2, destGroundY + 3.6)
-		local now = os.clock()
-		if (rt.groundSnapAt or 0) > 0 then
-			local snapAge = now - rt.groundSnapAt
-			if snapAge >= 0.04 and snapAge <= 0.45 and math.abs(hrp.Position.Y - standY) <= 2.4 then
-				rt.groundSnapAt = 0
-				return true
-			elseif snapAge > 0.45 then
-				rt.groundSnapAt = 0
-			end
-		end
-		local destPos = Vector3.new(destX, standY, destZ)
 		local lookTarget = aimPart and Vector3.new(aimPart.Position.X, destPos.Y, aimPart.Position.Z) or (destPos + Vector3.new(0, 0, -1))
 		teleportZeroVel(hrp, CFrame.lookAt(destPos, lookTarget), false, true)
-		pcall(hum.ChangeState, hum, Enum.HumanoidStateType.Landed)
-		if hum.FloorMaterial ~= Enum.Material.Air then
-			rt.groundSnapAt = 0
-			return true
-		end
-		if (rt.groundSnapAt or 0) <= 0 then
-			rt.groundSnapAt = now
-		end
-		return false
+		return hum.FloorMaterial ~= Enum.Material.Air
 	end
 
 	local EXCLUDED_CHAR_HIGHLIGHTS: { [string]: boolean } = {
@@ -5412,63 +7618,6 @@ local PVECombat = (function()
 		return false
 	end
 
-	function sp.resolveTrackAnimName(track: AnimationTrack?): string
-		if not track then
-			return ""
-		end
-		local animObj = track.Animation
-		local rawId = animObj and animObj.AnimationId or ""
-		local idDigits = rawId ~= "" and string.match(rawId, "%d+") or nil
-		if idDigits then
-			local idMap = rt.animIdToNameMap
-			if idMap == nil then
-				idMap = {}
-				rt.animIdToNameMap = idMap
-				local rsShared = ReplicatedStorage:FindFirstChild("Shared")
-				local dataFolder = rsShared and rsShared:FindFirstChild("Data")
-				local animDataMod = dataFolder and dataFolder:FindFirstChild("AnimationData")
-				local function ingestAnimTable(tbl: any)
-					if type(tbl) ~= "table" then
-						return
-					end
-					for k, v in pairs(tbl) do
-						if type(k) == "string" and (type(v) == "number" or type(v) == "string") then
-							local d = string.match(tostring(v), "%d+")
-							if d and idMap[d] == nil then
-								idMap[d] = string.lower(k)
-							end
-						end
-					end
-				end
-				if animDataMod and animDataMod:IsA("ModuleScript") then
-					local cached = GameBridge:GetCachedModule(animDataMod)
-					if type(cached) == "table" then
-						ingestAnimTable(cached)
-					else
-						local okRoot, rootTbl = pcall(require, animDataMod)
-						if okRoot and type(rootTbl) == "table" then
-							ingestAnimTable(rootTbl)
-						else
-							for _, sub in ipairs(animDataMod:GetDescendants()) do
-								if sub:IsA("ModuleScript") then
-									local okSub, subTbl = pcall(require, sub)
-									if okSub and type(subTbl) == "table" then
-										ingestAnimTable(subTbl)
-									end
-								end
-							end
-						end
-					end
-				end
-			end
-			local mapped = idMap[idDigits]
-			if mapped and mapped ~= "" then
-				return mapped
-			end
-		end
-		return string.lower(track.Name or (animObj and animObj.Name) or "")
-	end
-
 	function sp.isCastOrAnimActive(ac: any): boolean
 		local castingNow = (ac and ac.CastingAbility ~= nil and ac.CastingAbility ~= false) and true or false
 		if castingNow or isCastStateLocked() then
@@ -5484,139 +7633,32 @@ local PVECombat = (function()
 		if hum then
 			local animator = hum:FindFirstChildOfClass("Animator")
 			if animator then
-				local commitAnims = rt.skillCommitAnimNames
 				for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-					if track.IsPlaying then
-						local nm = sp.resolveTrackAnimName(track)
-						if (type(commitAnims) == "table" and commitAnims[nm] == true)
-							or string.find(nm, "kamutoke", 1, true) ~= nil
-							or string.find(nm, "worldcut", 1, true) ~= nil
-							or string.find(nm, "handsign", 1, true) ~= nil
-							or string.find(nm, "furnace", 1, true) ~= nil
-							or string.find(nm, "shrine", 1, true) ~= nil
-							or string.find(nm, "purple", 1, true) ~= nil
-							or string.find(nm, "chant", 1, true) ~= nil
-							or string.find(nm, "purelove", 1, true) ~= nil
-							or string.find(nm, "meteor", 1, true) ~= nil
-							or string.find(nm, "cutscene", 1, true) ~= nil
-							or string.find(nm, "finisher", 1, true) ~= nil
-							or string.find(nm, "grab", 1, true) ~= nil
-							or string.find(nm, "slam", 1, true) ~= nil
-							or string.find(nm, "clash", 1, true) ~= nil
-							or string.find(nm, "execution", 1, true) ~= nil
-							or string.find(nm, "domain", 1, true) ~= nil
-							or string.find(nm, "awakening", 1, true) ~= nil
-							or string.find(nm, "counter", 1, true) ~= nil
-							or string.find(nm, "barrage", 1, true) ~= nil
-							or string.find(nm, "blackflash", 1, true) ~= nil
-							or string.find(nm, "hollow", 1, true) ~= nil
-							or string.find(nm, "fuga", 1, true) ~= nil
-							or string.find(nm, "dissect", 1, true) ~= nil
-							or string.find(nm, "dismantle", 1, true) ~= nil
-							or string.find(nm, "cleave", 1, true) ~= nil
-							or string.find(nm, "slice", 1, true) ~= nil
-							or string.find(nm, "divinecombo", 1, true) ~= nil
-							or string.find(nm, "swordofextermination", 1, true) ~= nil
-							or string.find(nm, "divergent", 1, true) ~= nil
-							or string.find(nm, "kick", 1, true) ~= nil
-							or string.find(nm, "cursedcross", 1, true) ~= nil
-							or string.find(nm, "cursedspiral", 1, true) ~= nil
-							or string.find(nm, "adjourned", 1, true) ~= nil
-							or string.find(nm, "blitz", 1, true) ~= nil
-							or string.find(nm, "impale", 1, true) ~= nil
-							or string.find(nm, "beatdown", 1, true) ~= nil
-							or string.find(nm, "waterfowl", 1, true) ~= nil
-							or string.find(nm, "lightspeed", 1, true) ~= nil
-							or string.find(nm, "queens", 1, true) ~= nil
-							or string.find(nm, "batto", 1, true) ~= nil
-							or string.find(nm, "superslash", 1, true) ~= nil
-							or string.find(nm, "simplecut", 1, true) ~= nil
-							or string.find(nm, "quickdraw", 1, true) ~= nil
-							or string.find(nm, "uzumaki", 1, true) ~= nil
-							or string.find(nm, "reze", 1, true) ~= nil
-							or string.find(nm, "gavel", 1, true) ~= nil
-							or string.find(nm, "condemn", 1, true) ~= nil
-							or string.find(nm, "repent", 1, true) ~= nil
-							or string.find(nm, "appeal", 1, true) ~= nil
-							or string.find(nm, "eruption", 1, true) ~= nil
-							or string.find(nm, "frost", 1, true) ~= nil
-							or string.find(nm, "iceskate", 1, true) ~= nil
-							or string.find(nm, "skullbreaker", 1, true) ~= nil
-							or string.find(nm, "severingfang", 1, true) ~= nil
-							or string.find(nm, "realjujutsu", 1, true) ~= nil
-							or string.find(nm, "truejujutsu", 1, true) ~= nil
-							or string.find(nm, "supercuts", 1, true) ~= nil
-							or string.find(nm, "playful", 1, true) ~= nil
-							or string.find(nm, "tackle", 1, true) ~= nil
-						then
-							return true
-						end
-					end
-				end
-			end
-		end
-		return false
-	end
-
-	function sp.isKamutokeAnimPlaying(): boolean
-		local _, _, hum = GameBridge:GetCharacterParts()
-		local animator = hum and hum:FindFirstChildOfClass("Animator")
-		if animator then
-			for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-				if track.IsPlaying then
-					local nm = sp.resolveTrackAnimName(track)
-					if string.find(nm, "newkamutoke", 1, true) ~= nil or string.find(nm, "kamutoke", 1, true) ~= nil then
+					local nm = string.lower(track.Name or (track.Animation and track.Animation.Name) or "")
+					if track.IsPlaying and (
+						string.find(nm, "worldcut", 1, true) ~= nil
+						or string.find(nm, "handsign", 1, true) ~= nil
+						or string.find(nm, "furnace", 1, true) ~= nil
+						or string.find(nm, "shrine", 1, true) ~= nil
+						or string.find(nm, "purple", 1, true) ~= nil
+						or string.find(nm, "chant", 1, true) ~= nil
+						or string.find(nm, "purelove", 1, true) ~= nil
+						or string.find(nm, "meteor", 1, true) ~= nil
+						or string.find(nm, "cutscene", 1, true) ~= nil
+						or string.find(nm, "finisher", 1, true) ~= nil
+						or string.find(nm, "grab", 1, true) ~= nil
+						or string.find(nm, "slam", 1, true) ~= nil
+						or string.find(nm, "clash", 1, true) ~= nil
+						or string.find(nm, "execution", 1, true) ~= nil
+						or string.find(nm, "domain", 1, true) ~= nil
+						or string.find(nm, "awakening", 1, true) ~= nil
+						or string.find(nm, "counter", 1, true) ~= nil
+						or string.find(nm, "barrage", 1, true) ~= nil
+						or string.find(nm, "blackflash", 1, true) ~= nil
+						or string.find(nm, "hollow", 1, true) ~= nil
+						or string.find(nm, "fuga", 1, true) ~= nil
+					) then
 						return true
-					end
-				end
-			end
-		end
-		return false
-	end
-
-	function sp.isKamutokeRushActive(): boolean
-		local rawCommit = rt.skillCommitSkill or ""
-		local activeRaw = string.gsub(rawCommit, " %(CE%)$", "")
-		if rt.skillCommitTarget ~= nil and os.clock() < (rt.skillCommitUntil or 0) and activeRaw == "Divinity" and string.sub(rawCommit, -5) ~= " (CE)" then
-			return true
-		end
-		return sp.isKamutokeAnimPlaying()
-	end
-
-	function sp.isHardCutsceneOrCinematicLock(ac: any?): boolean
-		if isHardCutsceneOrAnchorLocked() then
-			return true
-		end
-		local isKamutokeBlitz = sp.isKamutokeRushActive()
-		if hasActiveState("Godmode") or hasActiveState("Counter") or hasActiveState("Reflecting") then
-			return true
-		end
-		if hasActiveState("TrueIFrame") and not isKamutokeBlitz then
-			return true
-		end
-		local char, _, hum = GameBridge:GetCharacterParts()
-		local resolvedAc = ac or getCombatController("Ability/AbilityController")
-		if sp.hasDominantRedCharHighlight(char, resolvedAc, os.clock()) then
-			return true
-		end
-		if hum then
-			local animator = hum:FindFirstChildOfClass("Animator")
-			if animator then
-				for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-					if track.IsPlaying then
-						local nm = sp.resolveTrackAnimName(track)
-						if string.find(nm, "cutscene", 1, true) ~= nil
-							or string.find(nm, "finisher", 1, true) ~= nil
-							or string.find(nm, "execution", 1, true) ~= nil
-							or string.find(nm, "awakening", 1, true) ~= nil
-							or string.find(nm, "purelove", 1, true) ~= nil
-							or string.find(nm, "worldcut", 1, true) ~= nil
-							or string.find(nm, "handsign", 1, true) ~= nil
-							or string.find(nm, "domain", 1, true) ~= nil
-							or string.find(nm, "hollowpurple200", 1, true) ~= nil
-						then
-							return true
-						end
 					end
 				end
 			end
@@ -5641,41 +7683,7 @@ local PVECombat = (function()
 
 	isProtectedCastFn = sp.isSkillOrCutsceneProtected
 
-	function sp.prepareCastAimAndStick(
-		hrp: BasePart?,
-		hum: Humanoid?,
-		target: any?,
-		groundY: number?,
-		skillName: string,
-		data: any,
-		wantCE: boolean,
-		isPurple200: boolean,
-		forceGrounded: boolean,
-		now: number
-	): boolean
-		if not target or not hrp then
-			return true
-		end
-		local spec = sp.getCommitSpec(skillName, data, wantCE, isPurple200)
-		local needGround = forceGrounded or spec.keepGrounded or (sp.GROUND_ONLY_SKILLS[skillName] == true)
-		if needGround and hum then
-			if not sp.snapGroundedForCast(hrp, hum, target, groundY or hrp.Position.Y) then
-				return false
-			end
-		end
-		local isRanged = (sp.RANGED_COMMIT_SKILLS[skillName] == true) or (skillName == "Divinity" and wantCE)
-		if not isRanged and hum and not rt.targetHoldAllAttacks and not sp.isHardCutsceneOrCinematicLock(nil) and type(sp.computeTargetStickDest) == "function" then
-			local aimPart = sp.getTargetAimPart(target) or target.root
-			if aimPart and (hrp.Position - aimPart.Position).Magnitude > 6.5 then
-				local destPos, aimAt = sp.computeTargetStickDest(hrp, hum, target, aimPart, groundY or hrp.Position.Y, now, needGround)
-				teleportZeroVel(hrp, CFrame.lookAt(destPos, aimAt), false, true)
-			end
-		end
-		sp.aimForTarget(hrp, target, spec.aimMode, isPurple200, skillName)
-		return true
-	end
-
-	function sp.shouldReleaseCharge(name: string, data: any, ctx: { [string]: any }, held: number, castObj: any?): (boolean, string?)
+	function sp.shouldReleaseCharge(name: string, data: any, ctx: { [string]: any }, held: number): (boolean, string?)
 		if name == "Chant" or rt.chantingActive then
 			if ctx.chantCount >= 4 then
 				return true, "Chant 4/4 Ready (200% Purple!)"
@@ -5684,10 +7692,6 @@ local PVECombat = (function()
 				return true, nil
 			end
 			return false, nil
-		end
-		if type(castObj) == "table" and castObj.ManualRelease == true then
-			rt.chargeTargetHoldSec = 1.65
-			return (held >= 1.65), nil
 		end
 		local targetHold = sp.CHARGE_HOLD_SPECS[name]
 		if not targetHold then
@@ -5698,76 +7702,15 @@ local PVECombat = (function()
 		return (held >= targetHold), nil
 	end
 
-	local RECAST_ELIGIBLE_SKILLS: { [string]: boolean } = {
-		Slice = true,
-		VaultSlash = true,
-		SustainedThrow = true,
-		GavelSpin = true,
-		Adjourned = true,
-		IceSheet = true,
-		ChimeraGardenRecast = true,
-		WatchOut = true,
-		EsoWaspSting = true,
-		UraumeIceSkate = true,
-		RisingHammer = true,
-	}
-
-	function sp.canBypassCastLockRecast(skillName: string, ac: any, now: number): boolean
-		if not RECAST_ELIGIBLE_SKILLS[skillName] then
-			return false
-		end
-		local char = LocalPlayer and LocalPlayer.Character
-		if char then
-			if skillName == "SustainedThrow" and char:GetAttribute("HigurumaSustainedOut") ~= nil then
-				return true
-			elseif skillName == "IceSheet" and char:GetAttribute("IceSheetWall") ~= nil then
-				return true
-			elseif skillName == "Slice" and (char:GetAttribute("SliceRecast") == true or char:GetAttribute("Recast") == true) then
-				return true
-			elseif skillName == "ChimeraGardenRecast" and char:GetAttribute("ChimeraGardenCaster") ~= nil then
-				return true
-			end
-		end
-		local abObj = (ac and type(ac.AbilityCache) == "table") and ac.AbilityCache[skillName] or nil
-		if type(abObj) == "table" and abObj.IgnoreStateRestrictions == true then
-			local win = rt.recentRecastEligible[skillName]
-			if type(win) == "number" and now < win then
-				return true
-			end
-		end
-		return false
-	end
-
 	local function isSkillCommitHoldActive(target: any, hrp: BasePart, now: number): boolean
-		local kamAnim = sp.isKamutokeAnimPlaying()
-		local kamRush = sp.isKamutokeRushActive()
-		if (now >= (rt.skillCommitUntil or 0) or not rt.skillCommitTarget) and not kamAnim then
+		if now >= (rt.skillCommitUntil or 0) or not rt.skillCommitTarget then
 			if (rt.skillCommitUntil or 0) > 0 and not isHardCutsceneOrAnchorLocked() then
 				clearSkillCommitInsurance()
 			end
 			return false
 		end
-		if kamRush and target and target.root and not target.isBurrowed then
-			local rawCommit = rt.skillCommitSkill or ""
-			if rt.skillCommitTarget ~= target.model or rawCommit == "" or (kamAnim and now >= (rt.skillCommitUntil or 0)) then
-				rt.skillCommitTarget = target.model
-				rt.skillCommitStartHp = target.hp or 0
-				rt.skillCommitSkill = "Divinity"
-				rt.skillCommitIgnoreEarlyHp = true
-				rt.skillCommitIsRanged = false
-				rt.skillCommitAimMode = "Face3D"
-				rt.skillCommitRange = 70
-				rt.skillCommitKeepGrounded = false
-				if kamAnim then
-					rt.skillCommitUntil = math.max(rt.skillCommitUntil or 0, now + 0.45)
-				end
-				rt.skillCommitMinAt = math.max(rt.skillCommitMinAt or 0, now + 0.25)
-			end
-		elseif not target or not target.root or target.isBurrowed or target.model ~= rt.skillCommitTarget then
+		if not target or not target.root or target.isBurrowed or target.model ~= rt.skillCommitTarget then
 			clearSkillCommitInsurance()
-			return false
-		end
-		if not target or not target.root or target.isBurrowed then
 			return false
 		end
 		local m = target.model
@@ -5782,14 +7725,12 @@ local PVECombat = (function()
 			clearSkillCommitInsurance()
 			return false
 		end
-		if isHardCutsceneOrAnchorLocked() or hasActiveState("TrueIFrame") or hasActiveState("Godmode") or hasActiveState("Counter") or hasActiveState("Reflecting") then
+		if isHardCutsceneOrAnchorLocked() or isSoftCombatStateProtected() then
 			return true
 		end
 		local aimPart = sp.getTargetAimPart(target) or target.root
-		local maxRange = rt.skillCommitIgnoreEarlyHp
-			and math.clamp(rt.skillCommitRange or 40, 20, 95)
-			or math.clamp(rt.skillCommitRange or 22, 16, 28)
-		if (hrp.Position - aimPart.Position).Magnitude > maxRange then
+		local maxRange = math.max(rt.skillCommitRange or 24, 24)
+		if (hrp.Position - aimPart.Position).Magnitude > maxRange and not rt.skillCommitIgnoreEarlyHp then
 			clearSkillCommitInsurance()
 			return false
 		end
@@ -5950,18 +7891,10 @@ local PVECombat = (function()
 
 	local function activateHotbarEntry(slot: number, entry: any, hc: any, ac: any, chargeNameOverride: string?): boolean
 		if entry.Type == "Skill" then
-			if entry.Name == "SnakeAttack" then
-				local char = LocalPlayer and LocalPlayer.Character
-				if char and char:GetAttribute("GardenToadCannon") ~= nil then
-					if GameBridge:FireClientBridge("GardenToadFire", true) then
-						return true
-					end
-				end
-			end
 			if ac and type(ac.ActivateAbility) == "function" then
 				local okA, resA = pcall(ac.ActivateAbility, ac, entry.Name)
 				if okA and resA == true then
-					if type(ac.CastingAbility) == "table" and ac.CastingAbility.IsActive ~= false then
+					if type(ac.CastingAbility) == "table" then
 						rt.chargeObj = ac.CastingAbility
 						rt.chargeStartedAt = os.clock()
 						rt.chargeAbilityName = chargeNameOverride or entry.Name
@@ -6010,71 +7943,55 @@ local PVECombat = (function()
 
 		-- Handle active held / charged abilities (Chant to 4/4, Batto, KillingIntent, MaximumBlue, etc.)
 		if ac and ac.CastingAbility ~= nil and ac.CastingAbility ~= false then
+			if rt.m1Active then
+				setM1State(false)
+			end
 			if rt.chargeObj ~= ac.CastingAbility then
 				rt.chargeObj = ac.CastingAbility
 				rt.chargeStartedAt = now
 			end
-			local isStuckInactive = (type(ac.CastingAbility) == "table") and (ac.CastingAbility.IsActive == false)
+			local castName = ""
+			if rt.chargeAbilityName ~= "" then
+				castName = rt.chargeAbilityName
+			elseif type(ac.CastingAbility) == "string" then
+				castName = ac.CastingAbility
+			elseif type(ac.CastingAbility) == "table" and type(ac.CastingAbility.Name) == "string" then
+				castName = ac.CastingAbility.Name
+			end
+			if target and hrp then
+				sp.aimForTarget(hrp, target, "CameraLock", false, castName)
+			end
+			local castData: any = nil
+			if castName ~= "" and type(ac.GetAbilityData) == "function" then
+				local okD, d = pcall(ac.GetAbilityData, ac, castName)
+				if okD and type(d) == "table" then
+					castData = d
+				end
+			end
 			local held = now - (rt.chargeStartedAt or now)
-			if isStuckInactive then
-				if held >= 0.12 then
+			local shouldRel, relNote = sp.shouldReleaseCharge(castName, castData, ctx, held)
+			if shouldRel then
+				pcall(function()
+					ac:ReleaseAbility(nil, true)
+				end)
+				if rt.chantingActive or castName == "Chant" then
+					rt.chantingActive = false
+					rt.lastChantReleaseAt = now
+				end
+				if relNote then
+					rt.lastAction = relNote
+				end
+				local hardCap = (castName == "Chant") and 5.2 or 1.45
+				if held >= hardCap then
 					pcall(function()
 						ac.CastingAbility = false
 					end)
 					rt.chargeObj = nil
 					rt.chargeAbilityName = ""
-				else
-					if rt.m1Active then
-						setM1State(false)
-					end
-					return true
 				end
-			else
-				if rt.m1Active then
-					setM1State(false)
-				end
-				local castName = ""
-				if rt.chargeAbilityName ~= "" then
-					castName = rt.chargeAbilityName
-				elseif type(ac.CastingAbility) == "string" then
-					castName = ac.CastingAbility
-				elseif type(ac.CastingAbility) == "table" and type(ac.CastingAbility.Name) == "string" then
-					castName = ac.CastingAbility.Name
-				end
-				if target and hrp then
-					sp.aimForTarget(hrp, target, "CameraLock", false, castName)
-				end
-				local castData: any = nil
-				if castName ~= "" and type(ac.GetAbilityData) == "function" then
-					local okD, d = pcall(ac.GetAbilityData, ac, castName)
-					if okD and type(d) == "table" then
-						castData = d
-					end
-				end
-				local shouldRel, relNote = sp.shouldReleaseCharge(castName, castData, ctx, held, ac.CastingAbility)
-				if shouldRel then
-					pcall(function()
-						ac:ReleaseAbility(nil, true)
-					end)
-					if rt.chantingActive or castName == "Chant" then
-						rt.chantingActive = false
-						rt.lastChantReleaseAt = now
-					end
-					if relNote then
-						rt.lastAction = relNote
-					end
-					local hardCap = (castName == "Chant") and 5.2 or ((type(ac.CastingAbility) == "table" and ac.CastingAbility.ManualRelease == true) and 2.1 or 1.45)
-					if held >= hardCap then
-						pcall(function()
-							ac.CastingAbility = false
-						end)
-						rt.chargeObj = nil
-						rt.chargeAbilityName = ""
-					end
-					rt.lastSkillAt = now
-				end
-				return true
+				rt.lastSkillAt = now
 			end
+			return true
 		elseif rt.chargeObj ~= nil or rt.chantingActive then
 			rt.chargeObj = nil
 			rt.chantingActive = false
@@ -6124,13 +8041,12 @@ local PVECombat = (function()
 					if not ctx.targetRagdollOrDown or sp.isSkillRagdollSafe(pSkill, entry, data, pWantCE, (ctx.agent == "Gojo" and pSkill == "ImaginaryPurple" and ctx.chantCount >= 4)) then
 						local pIs200 = (ctx.agent == "Gojo" and pSkill == "ImaginaryPurple" and ctx.chantCount >= 4)
 						local pCommitName = (pSkill == "MaximumBlue" and pWantCE) and "MaximumRed" or pSkill
-						if not sp.prepareCastAimAndStick(hrp, hum, target, groundY, pCommitName, data, pWantCE, pIs200, sp.GROUND_ONLY_SKILLS[pSkill] == true, now) then
-							rt.pendingVariantSlot = pSlot
-							rt.pendingVariantSkill = pSkill
-							rt.pendingVariantEnergy = pWantCE
-							rt.pendingVariantUntil = now + 0.22
-							rt.lastSkillTryAt = now
-							return true
+						if target and hrp then
+							local pSpec = sp.getCommitSpec(pCommitName, data, pWantCE, pIs200)
+							if pSpec.keepGrounded and hum then
+								sp.snapGroundedForCast(hrp, hum, target, groundY or hrp.Position.Y)
+							end
+							sp.aimForTarget(hrp, target, pSpec.aimMode, pIs200, pCommitName)
 						end
 						if activateHotbarEntry(pSlot, entry, hc, ac, pSkill) then
 							if rt.m1Active and (sp.isCastOrAnimActive(ac) or rt.chantingActive) then
@@ -6203,8 +8119,6 @@ local PVECombat = (function()
 				rt.lastSkillAt = now
 				rt.lastAction = string.format("Chanting (%d/4 -> 200%% Purple)", ctx.chantCount)
 				return true
-			else
-				rt.slotFailUntil["Chant"] = now + 1.5
 			end
 		end
 
@@ -6213,11 +8127,9 @@ local PVECombat = (function()
 			local maxSlots = math.max(#hotbar, 6)
 			local cand = sp.selectBestHotbarAction(hc, ac, cc, ctx, now)
 			if cand then
-				if castLocked and not sp.canBypassCastLockRecast(cand.skillName, ac, now) then
-					cand = nil
+				if castLocked then
+					return true
 				end
-			end
-			if cand then
 				-- Sync CursedEnergy ONLY when needed: leave Energy ON for non-variant abilities during Awakening+BlackFlash
 				local wantCE = (cand.wantEnergy == true) and (ctx.allowSpecial == true)
 				local needEnergySync = wantCE or (not ctx.allowSpecial) or (cand.hasCEVariant == true) or (cand.skillName == "Divinity") or (cand.skillName == "Chant")
@@ -6242,16 +8154,22 @@ local PVECombat = (function()
 				end
 
 				if cand then
-					if not sp.prepareCastAimAndStick(hrp, hum, target, groundY, cand.skillName, cand.data, cand.wantEnergy == true, cand.isPurple200 == true, cand.groundRequired == true, now) then
-						rt.lastSkillTryAt = now
-						return true
+					if target and hrp then
+						if cand.groundRequired and hum then
+							local isGroundedNow = sp.snapGroundedForCast(hrp, hum, target, groundY or hrp.Position.Y)
+							if not isGroundedNow then
+								rt.lastSkillTryAt = now
+								return true
+							end
+						end
+						local spec = sp.getCommitSpec(cand.skillName, cand.data, cand.wantEnergy == true, cand.isPurple200 == true)
+						sp.aimForTarget(hrp, target, spec.aimMode, cand.isPurple200 == true, cand.skillName)
 					end
 					if activateHotbarEntry(cand.slot, cand.entry, hc, ac, cand.skillName) then
 						if rt.m1Active and ((ac and ac.CastingAbility ~= nil and ac.CastingAbility ~= false) or isCastStateLocked() or sp.isCastOrAnimActive(ac)) then
 							setM1State(false)
 						end
 						rt.slotFailUntil[cand.slot] = nil
-						rt.recentRecastEligible[cand.skillName] = now + 1.4
 						rt.skillSlotCursor = (cand.slot % maxSlots) + 1
 						rt.lastSkillTryAt = now
 						rt.lastSkillAt = now
@@ -6277,30 +8195,19 @@ local PVECombat = (function()
 			end
 		end
 
-		-- Special Skills outside standard 1..4 hotbar slots (SukunaFurnace, Higuruma Execution/Sustained/Vault, TojiDashHit, Megumi Toad/Garden, ZombieEmerge)
-		local hotbarNames = (hc and type(hc.NamesMap) == "table") and hc.NamesMap or {}
-		if cfg.AutoFarm and ac and type(ac.ActivateAbility) == "function" then
+		-- Awakened Special Skills outside standard 1..4 hotbar slots (SukunaFurnace, Higuruma Execution, TojiDashHit)
+		if cfg.AutoFarm and ac and type(ac.ActivateAbility) == "function" and not castLocked and ctx.awakeningActive then
 			local specialOrder: { string }? = nil
-			if ctx.agent == "Toji" then
-				specialOrder = { "TojiDashHit" }
-			elseif ctx.agent == "Zombie" then
-				specialOrder = { "ZombieEmerge" }
-			elseif ctx.agent == "Megumi" then
-				specialOrder = { "ChimeraGardenRecast", "ToadLift" }
-			elseif ctx.agent == "Sukuna" and ctx.awakeningActive then
+			if ctx.agent == "Sukuna" then
 				specialOrder = { "SukunaFurnace" }
-			elseif ctx.agent == "Higuruma" and ctx.awakeningActive then
-				specialOrder = { "HigurumaExecution", "CapitalPunishment", "VaultSlash", "SwiftSentence", "SustainedThrow", "HigurumaRetrial" }
+			elseif ctx.agent == "Higuruma" then
+				specialOrder = { "HigurumaExecution", "CapitalPunishment", "VaultSlash", "SwiftSentence" }
+			elseif ctx.agent == "Toji" then
+				specialOrder = { "TojiDashHit" }
 			end
 			if specialOrder then
 				local distToT = (target and target.root and hrp) and (target.root.Position - hrp.Position).Magnitude or 999
 				for _, spName in ipairs(specialOrder) do
-					if hotbarNames[spName] ~= nil then
-						continue
-					end
-					if castLocked and not sp.canBypassCastLockRecast(spName, ac, now) then
-						continue
-					end
 					local spData: any = nil
 					if type(ac.GetAbilityData) == "function" then
 						local okSd, sd = pcall(ac.GetAbilityData, ac, spName)
@@ -6309,47 +8216,28 @@ local PVECombat = (function()
 						end
 					end
 					local ragdollOk = (not ctx.targetRagdollOrDown) or sp.isSkillRagdollSafe(spName, nil, spData, false, false)
-					local condOk = true
-					if spName == "SukunaFurnace" then
-						condOk = distToT <= 38
-					elseif spName == "TojiDashHit" then
-						condOk = distToT <= 28
-					elseif spName == "ChimeraGardenRecast" then
-						condOk = ctx.gardenCasterActive == true
-					elseif spName == "ToadLift" then
-						condOk = ctx.toadActive and distToT <= 40 and isTreeNodeEnabled("Megumi", "Node6")
-					elseif spName == "SustainedThrow" then
-						condOk = (char and char:GetAttribute("HigurumaSustainedOut") ~= nil) == true
-					end
 					local okSp = ragdollOk
-						and condOk
 						and (now >= (rt.slotFailUntil[spName] or 0))
-						and (now >= (rt.serverFailedAt[spName] or 0))
 						and not isAbilityOnCooldown(ac, cc, spName, false)
+						and (spName ~= "SukunaFurnace" or distToT <= 38)
+						and (spName ~= "TojiDashHit" or distToT <= 28)
 					if okSp then
-						if not sp.prepareCastAimAndStick(hrp, hum, target, groundY, spName, spData, false, false, sp.GROUND_ONLY_SKILLS[spName] == true, now) then
-							rt.lastSkillTryAt = now
-							return true
+						if target and hrp then
+							if sp.GROUND_ONLY_SKILLS[spName] and hum then
+								sp.snapGroundedForCast(hrp, hum, target, groundY or hrp.Position.Y)
+							end
+							sp.aimForTarget(hrp, target, "Face3D", false, spName)
 						end
-						local wasRecastWin = (spName == "VaultSlash") and (now < (rt.recentRecastEligible["VaultSlash"] or 0))
 						local okS, resS = pcall(ac.ActivateAbility, ac, spName)
 						if okS and resS == true then
 							if rt.m1Active and (isCastStateLocked() or sp.isCastOrAnimActive(ac)) then
 								setM1State(false)
 							end
 							rt.slotFailUntil[spName] = nil
-							rt.recentRecastEligible[spName] = now + 1.35
 							rt.lastSkillTryAt = now
 							rt.lastSkillAt = now
 							armSkillCommitInsurance(spName, spData, now, false, false)
 							rt.lastAction = "Awaken Special: " .. spName
-							return true
-						elseif wasRecastWin then
-							-- VaultSlash.CanUseAbility returns false while executing mid-run Recast()
-							rt.recentRecastEligible["VaultSlash"] = nil
-							rt.slotFailUntil["VaultSlash"] = now + 1.15
-							rt.lastSkillTryAt = now
-							rt.lastAction = "Recast: VaultSlash"
 							return true
 						else
 							rt.slotFailUntil[spName] = now + 1.25
@@ -6488,200 +8376,80 @@ local PVECombat = (function()
 		return false
 	end
 
-	local function computeTargetStickDest(hrp: BasePart, hum: Humanoid, target: any, aimPart: BasePart, groundY: number, now: number, forceGrounded: boolean?): (Vector3, Vector3, boolean, number)
+	local function positionAndAttackTarget(hrp: BasePart, hum: Humanoid, target: any, groundY: number, now: number, maxM1Dist: number?): boolean
+		local holdSkillCommit = isSkillCommitHoldActive(target, hrp, now) or sp.isSkillOrCutsceneProtected()
+		local aimPart = sp.getTargetAimPart(target) or target.root
 		local tPos = target.root.Position
-		local flatLook = Vector3.new(target.root.CFrame.LookVector.X, 0, target.root.CFrame.LookVector.Z)
-		if flatLook.Magnitude < 0.05 then
-			flatLook = Vector3.new(0, 0, -1)
-		else
-			flatLook = flatLook.Unit
-		end
+		if not holdSkillCommit then
+			local flatLook = Vector3.new(target.root.CFrame.LookVector.X, 0, target.root.CFrame.LookVector.Z)
+			if flatLook.Magnitude < 0.05 then
+				flatLook = Vector3.new(0, 0, -1)
+			else
+				flatLook = flatLook.Unit
+			end
 
-		local flankSwitchSec = cfg.CCLockMode and 0.65 or 1.15
-		if (now - (rt.lastFlankSwitchAt or 0)) >= flankSwitchSec then
-			rt.lastFlankSwitchAt = now
-			rt.flankSign = -(rt.flankSign or 1)
-		end
-		local behindDir = -flatLook
-		if target.isBoss then
-			local flankDeg = cfg.CCLockMode and 28 or 24
-			local rad = math.rad(flankDeg * (rt.flankSign or 1))
-			local c, s = math.cos(rad), math.sin(rad)
-			behindDir = Vector3.new(behindDir.X * c - behindDir.Z * s, 0, behindDir.X * s + behindDir.Z * c).Unit
-		end
-		local bodySizeXZ = math.max(aimPart.Size.X, aimPart.Size.Z)
-		local approachDist: number
-		if cfg.CCLockMode then
-			approachDist = target.isBoss
-				and math.clamp(bodySizeXZ * 0.50 + 2.8, 3.8, 5.8)
-				or math.clamp(math.max(FARM_DISTANCE - 0.2, bodySizeXZ * 0.42 + 2.4), 4.2, 5.8)
-		else
-			approachDist = target.isBoss
-				and math.clamp(bodySizeXZ * 0.55 + 3.4, FARM_DISTANCE, 6.4)
-				or math.clamp(math.max(FARM_DISTANCE, bodySizeXZ * 0.45 + 2.5), FARM_DISTANCE, 6.2)
-		end
-		if rt.targetHoldAllAttacks then
-			approachDist = math.max(approachDist, 8.5)
-		end
-
-		local standY = groundY + ((hum.HipHeight > 0 and (hrp.Size.Y * 0.5 + hum.HipHeight)) or 3.0)
-		standY = math.clamp(standY, groundY + 2.2, groundY + 4.2)
-		local targetAirborne = (tPos.Y - groundY) > 12
-		local destPos = tPos + behindDir * approachDist + Vector3.new(0, FARM_HEIGHT, 0)
-		if rt.activeMapKind == "Gojo" and #rt.gojoMineZones > 0 then
-			for _, deg in ipairs({ 0, 70, -70, 125, -125, 180 }) do
-				local rad = math.rad(deg)
+			if (now - (rt.lastFlankSwitchAt or 0)) >= 1.15 then
+				rt.lastFlankSwitchAt = now
+				rt.flankSign = -(rt.flankSign or 1)
+			end
+			local behindDir = -flatLook
+			if target.isBoss then
+				local rad = math.rad(24 * (rt.flankSign or 1))
 				local c, s = math.cos(rad), math.sin(rad)
-				local testDir = Vector3.new(behindDir.X * c - behindDir.Z * s, 0, behindDir.X * s + behindDir.Z * c).Unit
-				local cand = tPos + testDir * approachDist
-				local safeSpot = true
-				for _, mp in ipairs(rt.gojoMineZones) do
-					if Vector3.new(cand.X - mp.X, 0, cand.Z - mp.Z).Magnitude < 15.5 then
-						safeSpot = false
+				behindDir = Vector3.new(behindDir.X * c - behindDir.Z * s, 0, behindDir.X * s + behindDir.Z * c).Unit
+			end
+			local approachDist = target.isBoss
+				and math.clamp(math.max(aimPart.Size.X, aimPart.Size.Z) * 0.55 + 3.4, FARM_DISTANCE, 6.4)
+				or FARM_DISTANCE
+			if rt.targetHoldAllAttacks then
+				approachDist = math.max(approachDist, 8.5)
+			end
+
+			local standY = groundY + ((hum.HipHeight > 0 and (hrp.Size.Y * 0.5 + hum.HipHeight)) or 3.0)
+			standY = math.clamp(standY, groundY + 2.2, groundY + 4.2)
+			local targetAirborne = (tPos.Y - groundY) > 12
+			local destPos = tPos + behindDir * approachDist + Vector3.new(0, FARM_HEIGHT, 0)
+			if rt.activeMapKind == "Gojo" and #rt.gojoMineZones > 0 then
+				for _, deg in ipairs({ 0, 70, -70, 125, -125, 180 }) do
+					local rad = math.rad(deg)
+					local c, s = math.cos(rad), math.sin(rad)
+					local testDir = Vector3.new(behindDir.X * c - behindDir.Z * s, 0, behindDir.X * s + behindDir.Z * c).Unit
+					local cand = tPos + testDir * approachDist
+					local safeSpot = true
+					for _, mp in ipairs(rt.gojoMineZones) do
+						if Vector3.new(cand.X - mp.X, 0, cand.Z - mp.Z).Magnitude < 15.5 then
+							safeSpot = false
+							break
+						end
+					end
+					if safeSpot then
+						destPos = Vector3.new(cand.X, destPos.Y, cand.Z)
 						break
 					end
 				end
-				if safeSpot then
-					destPos = Vector3.new(cand.X, destPos.Y, cand.Z)
-					break
-				end
 			end
-		end
-		if not targetAirborne or forceGrounded == true then
-			destPos = Vector3.new(destPos.X, standY, destPos.Z)
-		elseif destPos.Y < (groundY + 2.5) then
-			destPos = Vector3.new(destPos.X, groundY + 2.5, destPos.Z)
-		end
-		local aimAt = Vector3.new(aimPart.Position.X, destPos.Y, aimPart.Position.Z)
-		if (aimAt - destPos).Magnitude < 0.1 then
-			aimAt = destPos + flatLook
-		end
-		return destPos, aimAt, targetAirborne, standY
-	end
-	sp.computeTargetStickDest = computeTargetStickDest
-
-	local function positionAndAttackTarget(hrp: BasePart, hum: Humanoid, target: any, groundY: number, now: number, maxM1Dist: number?): boolean
-		local ac = getCombatController("Ability/AbilityController")
-		local hardCinematic = sp.isHardCutsceneOrCinematicLock(ac)
-		local holdSkillCommit = isSkillCommitHoldActive(target, hrp, now) or sp.isSkillOrCutsceneProtected()
-		local aimPart = sp.getTargetAimPart(target) or target.root
-		local forceGrounded = holdSkillCommit and (not hardCinematic) and (rt.skillCommitKeepGrounded == true)
-		local destPos, aimAt, targetAirborne, standY = computeTargetStickDest(hrp, hum, target, aimPart, groundY, now, forceGrounded)
-		if not holdSkillCommit then
+			if not targetAirborne then
+				destPos = Vector3.new(destPos.X, standY, destPos.Z)
+			elseif destPos.Y < (groundY + 2.5) then
+				destPos = Vector3.new(destPos.X, groundY + 2.5, destPos.Z)
+			end
+			local aimAt = Vector3.new(aimPart.Position.X, destPos.Y, aimPart.Position.Z)
+			if (aimAt - destPos).Magnitude < 0.1 then
+				aimAt = destPos + flatLook
+			end
 			teleportZeroVel(hrp, CFrame.lookAt(destPos, aimAt), false)
-		elseif not hardCinematic then
+		else
 			if rt.lastHoverActive then
 				destroyHoverStabilizer()
-			end
-			local rawCommit = rt.skillCommitSkill or ""
-			local isCECommit = string.sub(rawCommit, -5) == " (CE)"
-			local rawSkill = string.gsub(rawCommit, " %(CE%)$", "")
-			local isRangedCommit = (sp.RANGED_COMMIT_SKILLS[rawSkill] == true) or (rawSkill == "Divinity" and isCECommit)
-			if isRangedCommit then
-				local rangedCap = math.clamp((rt.skillCommitRange or 40) * 0.25, 7, 15)
-				local curDist = (hrp.Position - aimPart.Position).Magnitude
-				if curDist > rangedCap then
-					local flatAway = Vector3.new(hrp.Position.X - aimPart.Position.X, 0, hrp.Position.Z - aimPart.Position.Z)
-					local unitAway = flatAway.Magnitude > 0.2 and flatAway.Unit or Vector3.new(0, 0, 1)
-					local targetDist = math.clamp(rangedCap - 2, 6, 13)
-					local closeY = (forceGrounded or not targetAirborne) and standY or destPos.Y
-					local closePos = Vector3.new(
-						aimPart.Position.X + unitAway.X * targetDist,
-						closeY,
-						aimPart.Position.Z + unitAway.Z * targetDist
-					)
-					local closeLook = Vector3.new(aimPart.Position.X, closePos.Y, aimPart.Position.Z)
-					teleportZeroVel(hrp, CFrame.lookAt(closePos, closeLook), false, true)
-				end
-			elseif (hrp.Position - destPos).Magnitude > 1.4 then
-				teleportZeroVel(hrp, CFrame.lookAt(destPos, aimAt), false, true)
 			end
 			if rt.skillCommitKeepGrounded and hum.FloorMaterial == Enum.Material.Air and not hrp.Anchored and not isHardCutsceneOrAnchorLocked() then
 				sp.snapGroundedForCast(hrp, hum, target, groundY)
 			end
-			sp.aimForTarget(hrp, target, rt.skillCommitAimMode or "FaceFlat", rawSkill == "HollowPurple200", rawSkill)
-		else
-			if rt.lastHoverActive then
-				destroyHoverStabilizer()
-			end
-			local rawSkill = string.gsub(rt.skillCommitSkill or "", " %(CE%)$", "")
-			sp.aimForTarget(hrp, target, rt.skillCommitAimMode or "FaceFlat", rawSkill == "HollowPurple200", rawSkill)
+			sp.aimForTarget(hrp, target, rt.skillCommitAimMode or "FaceFlat", rt.skillCommitSkill == "HollowPurple200", rt.skillCommitSkill)
 		end
 
 		runCombatAttackCycle(hrp, hum, (hrp.Position - aimPart.Position).Magnitude, now, maxM1Dist or 15, target, groundY)
 		return holdSkillCommit
-	end
-
-	function sp.followActiveCommit(now: number)
-		local kamRush = sp.isKamutokeRushActive()
-		if not cfg.AutoFarm or (not kamRush and (rt.skillCommitIsRanged or not rt.skillCommitTarget or now >= (rt.skillCommitUntil or 0))) then
-			return
-		end
-		if rt.inLowHpRetreat or now < rt.stunEvadeUntil or now < rt.manualEvadeUntil then
-			return
-		end
-		local tObj = rt.activeTargetObj
-		if type(tObj) ~= "table" or not tObj.root or not tObj.root.Parent or tObj.isBurrowed then
-			return
-		end
-		if not kamRush and tObj.model ~= rt.skillCommitTarget then
-			return
-		end
-		local _, hrp, hum = GameBridge:GetCharacterParts()
-		if not hrp or not hum or hum.Health <= 0 or sp.isHardCutsceneOrCinematicLock(nil) then
-			return
-		end
-		local aimPart = sp.getTargetAimPart(tObj) or tObj.root
-		local destPos, aimAt = computeTargetStickDest(hrp, hum, tObj, aimPart, rt.activeGroundY or hrp.Position.Y, now, rt.skillCommitKeepGrounded == true)
-		local snapTol = kamRush and 1.15 or 1.8
-		if (hrp.Position - destPos).Magnitude > snapTol then
-			teleportZeroVel(hrp, CFrame.lookAt(destPos, aimAt), false, true)
-		end
-		local rawSkill = kamRush and "Divinity" or string.gsub(rt.skillCommitSkill or "", " %(CE%)$", "")
-		sp.aimForTarget(hrp, tObj, kamRush and "Face3D" or (rt.skillCommitAimMode or "FaceFlat"), rawSkill == "HollowPurple200", rawSkill)
-	end
-
-	function sp.stepCombatAimRender()
-		if rt.destroyed or not cfg.AutoFarm or not isInLiveRunOrCombat() then
-			return
-		end
-		if isHardCutsceneOrAnchorLocked() then
-			return
-		end
-		local tObj = rt.activeTargetObj
-		if type(tObj) ~= "table" or not tObj.root or not tObj.root.Parent or tObj.isBurrowed then
-			return
-		end
-		local _, hrp, hum = GameBridge:GetCharacterParts()
-		if not hrp or not hum or hum.Health <= 0 then
-			return
-		end
-		local now = os.clock()
-		local kamRush = sp.isKamutokeRushActive()
-		local ac = getCombatController("Ability/AbilityController")
-		local castingNow = (ac and ac.CastingAbility ~= nil and ac.CastingAbility ~= false) and true or false
-		local rawSkill = string.gsub(rt.skillCommitSkill or "", " %(CE%)$", "")
-		local commitActive = (rt.skillCommitTarget ~= nil and now < (rt.skillCommitUntil or 0))
-		local commitWantsCam = commitActive and (
-			rt.skillCommitAimMode == "CameraLock"
-			or rt.skillCommitAimMode == "Face3D"
-			or sp.CAMERA_AIM_SKILLS[rawSkill] == true
-		)
-		if not kamRush and not castingNow and not commitWantsCam then
-			return
-		end
-		local aimPart = sp.getTargetAimPart(tObj) or tObj.root
-		if not aimPart then
-			return
-		end
-		local aimPos = aimPart.Position + Vector3.new(0, aimPart.Size.Y * 0.14, 0)
-		sp.aimCameraLineThroughChar(hrp, aimPos, Workspace.CurrentCamera)
-		if not hrp.Anchored and (kamRush or not sp.isHardCutsceneOrCinematicLock(ac)) then
-			local flatLook = Vector3.new(aimPos.X, hrp.Position.Y, aimPos.Z)
-			if (flatLook - hrp.Position).Magnitude > 0.1 then
-				hrp.CFrame = CFrame.lookAt(hrp.Position, flatLook)
-			end
-		end
 	end
 
 	local function hasSimpleDomainActive(myPos: Vector3, myChar: Model): boolean
@@ -7626,28 +9394,16 @@ local PVECombat = (function()
 		end
 
 		local stunned, stunCode = isStunnedNow()
-		local hardCutsceneLocked = isHardCutsceneOrAnchorLocked()
 		if stunned then
 			rt.lastStunLabel = stunCode
 			rt.lastStunAt = now
 			if cfg.AutoFarm then
-				local isHeavyStun = (stunCode == "rag" or stunCode == "hSt" or stunCode == "aStun" or stunCode == "tSt" or stunCode == "HumanoidRagdoll" or stunCode == "HumanoidPhysics" or stunCode == "RagdollAttr")
+				local isHeavyStun = (stunCode == "rag" or stunCode == "hSt" or stunCode == "aStun" or stunCode == "HumanoidRagdoll")
 				local stunWindow = isHeavyStun and HEAVY_STUN_EVADE_SEC or STUN_EVADE_SEC
 				rt.stunEvadeUntil = math.max(rt.stunEvadeUntil, now + stunWindow)
-				if not hardCutsceneLocked and not sp.hasCombatState("TrueIFrame") and not sp.hasCombatState("Godmode") then
-					clearSkillCommitInsurance()
-					if rt.blockingActive then
-						setBlockState(false)
-					end
-					rt.autoBlockUntil = 0
-					rt.autoBlockLookPos = nil
-					rt.autoBlockReason = ""
-				end
 			end
-		elseif rt.stunEvadeUntil > 0 then
-			if now >= rt.stunEvadeUntil or sp.hasCombatState("HyperArmor") or sp.hasCombatState("TrueIFrame") or sp.hasCombatState("Godmode") then
-				rt.stunEvadeUntil = 0
-			end
+		elseif rt.stunEvadeUntil > 0 and (now - (rt.lastStunAt or 0)) >= STUN_EVADE_SEC then
+			rt.stunEvadeUntil = 0
 		end
 		local allCd, readyCnt, totalCnt, readyGear = evaluateCooldownState()
 		rt.allSkillsOnCD = allCd
@@ -7658,14 +9414,12 @@ local PVECombat = (function()
 		local target = findBestEnemy(hrp.Position)
 		if target then
 			rt.activeTargetModel = target.model
-			rt.activeTargetObj = target
 			rt.activeTargetHp = target.hp
 			rt.targetName = string.format("%s%s", target.isBoss and "[BOSS] " or "", target.model.Name)
 			rt.targetHpText = string.format("%d/%d%s", math.round(target.hp), math.round(target.maxHp), target.isBurrowed and " (Burrowed)" or "")
 			rt.lastAnchorPos = target.root.Position
 		else
 			rt.activeTargetModel = nil
-			rt.activeTargetObj = nil
 			rt.activeTargetHp = 0
 			clearSkillCommitInsurance()
 			rt.targetName = "None"
@@ -7674,7 +9428,6 @@ local PVECombat = (function()
 
 		local anchorPos = (target and target.root.Position) or (cfg.AutoFarm and rt.lastAnchorPos) or hrp.Position
 		local groundY = sampleArenaGroundY(anchorPos, char, target and target.model or nil)
-		rt.activeGroundY = groundY
 		rt.activeMapKind = detectActiveMapKind(target)
 
 		local activeRetreatPct = (rt.activeMapKind == "Gojo") and GOJO_LOW_HP_RETREAT_PCT or LOW_HP_RETREAT_PCT
@@ -7708,7 +9461,7 @@ local PVECombat = (function()
 
 		handleAwaken()
 
-		hardCutsceneLocked = isHardCutsceneOrAnchorLocked()
+		local hardCutsceneLocked = isHardCutsceneOrAnchorLocked()
 		local skillOrCutsceneProtected = hardCutsceneLocked or sp.isSkillOrCutsceneProtected()
 
 		if hardCutsceneLocked then
@@ -7719,7 +9472,6 @@ local PVECombat = (function()
 			return
 		end
 
-		local stayStunAir = cfg.AutoFarm and (now < rt.stunEvadeUntil) and not hardCutsceneLocked and not sp.hasCombatState("TrueIFrame") and not sp.hasCombatState("Godmode")
 		local gojoHazard = cfg.AutoFarm and scanGojoHazards(hrp.Position, groundY, target and target.root.Position or nil, now, target) or nil
 		local bossDomain = cfg.AutoFarm and detectBossDomain(target, hrp, now) or nil
 		if not bossDomain then
@@ -7762,7 +9514,7 @@ local PVECombat = (function()
 			return
 		end
 
-		if bossDomain and (bossDomain.inClash or not stayStunAir) then
+		if bossDomain then
 			if not skillOrCutsceneProtected then
 				clearSkillCommitInsurance()
 			end
@@ -7774,7 +9526,7 @@ local PVECombat = (function()
 			end
 		end
 
-		if not skillOrCutsceneProtected and not stayStunAir and gojoHazard and gojoHazard.isPriorityEvade and (not bossDomain or not bossDomain.inClash) then
+		if not skillOrCutsceneProtected and gojoHazard and gojoHazard.isPriorityEvade and (not bossDomain or not bossDomain.inClash) then
 			clearSkillCommitInsurance()
 			rt.autoBlockUntil = 0
 			rt.autoBlockLookPos = nil
@@ -7792,7 +9544,7 @@ local PVECombat = (function()
 			return
 		end
 
-		if cfg.AutoFarm and not skillOrCutsceneProtected and not stayStunAir then
+		if cfg.AutoFarm and not skillOrCutsceneProtected then
 			local shouldBlock, blockReason, blockLookPos = detectGojoBlockCue(char, hrp, target, now)
 			if shouldBlock and now >= (rt.blockCooldownUntil or 0) then
 				rt.autoBlockUntil = math.max(rt.autoBlockUntil, now + 0.25)
@@ -7840,7 +9592,7 @@ local PVECombat = (function()
 			rt.autoBlockReason = ""
 		end
 
-		if cfg.AutoFarm and not skillOrCutsceneProtected and not stayStunAir and now >= (rt.purpleBurstDoneUntil or 0) then
+		if cfg.AutoFarm and not skillOrCutsceneProtected and now >= (rt.purpleBurstDoneUntil or 0) then
 			local climbDetected = false
 			local function isFootAboveHead(rootPart: BasePart, modelObj: Model?): boolean
 				local npcHum = modelObj and modelObj:FindFirstChildOfClass("Humanoid")
@@ -7884,6 +9636,8 @@ local PVECombat = (function()
 		local gojoRctRaw = (rt.activeMapKind == "Gojo" and target) and target.model:GetAttribute("WeeklyGojoRCT") or nil
 		local gojoRctActive = (gojoRctRaw ~= nil and gojoRctRaw ~= false)
 
+		local stayStunAir = cfg.AutoFarm and (now < rt.stunEvadeUntil)
+			and (stunned or not ((isSkillCommitHoldActive(target, hrp, now) and rt.skillCommitIgnoreEarlyHp) or rt.chantingActive))
 		local climbBreak = cfg.AutoFarm and (now < rt.bossClimbBreakUntil)
 			and not (isSkillCommitHoldActive(target, hrp, now) and rt.skillCommitIgnoreEarlyHp and hum:GetState() ~= Enum.HumanoidStateType.Climbing)
 		rt.inAirWeave = false
@@ -7908,7 +9662,7 @@ local PVECombat = (function()
 			return
 		end
 
-		if (stayStunAir and not hardCutsceneLocked) or (not skillOrCutsceneProtected and (manualEvading or rt.inLowHpRetreat or climbBreak or (gojoHazard and not gojoHazard.isLethalNuke and not gojoHazard.isHollowPurple) or gojoEntering)) then
+		if not skillOrCutsceneProtected and (manualEvading or rt.inLowHpRetreat or climbBreak or (gojoHazard and not gojoHazard.isLethalNuke and not gojoHazard.isHollowPurple) or stayStunAir or gojoEntering) then
 			clearSkillCommitInsurance()
 			if rt.chantingActive then
 				local acRel = getCombatController("Ability/AbilityController")
@@ -7925,7 +9679,7 @@ local PVECombat = (function()
 				and (isGojoMap and GOJO_LOW_HP_HEIGHT or math.max(LOW_HP_HOVER_HEIGHT, 38))
 				or (isGojoMap and GOJO_EVADE_HEIGHT or AIR_EVADE_HEIGHT)
 			local hoverPos: Vector3
-			if gojoHazard and not manualEvading and not rt.inLowHpRetreat and not climbBreak and not stayStunAir then
+			if gojoHazard and not manualEvading and not rt.inLowHpRetreat and not climbBreak then
 				hoverPos = gojoHazard.pos
 			else
 				local sideDist = isGojoMap and 40 or (climbBreak and 34 or EVADE_SIDE_OFFSET)
@@ -7939,7 +9693,7 @@ local PVECombat = (function()
 				end
 			end
 			local lookTarget = Vector3.new(anchorPos.X + 0.01, hoverPos.Y, anchorPos.Z + 1)
-			teleportZeroVel(hrp, CFrame.lookAt(hoverPos, lookTarget), true, stayStunAir == true and not hardCutsceneLocked)
+			teleportZeroVel(hrp, CFrame.lookAt(hoverPos, lookTarget), true)
 			if manualEvading then
 				rt.modeLabel = "Manual Air Evade"
 			elseif climbBreak then
@@ -7948,10 +9702,10 @@ local PVECombat = (function()
 				rt.modeLabel = string.format("Low-HP Regen (%.0f%% -> %d%%)", hpPct, activeResumePct)
 			elseif gojoEntering then
 				rt.modeLabel = "Gojo Phase Transition (Safe)"
-			elseif stayStunAir then
-				rt.modeLabel = "Stun Escape (" .. (rt.lastStunLabel ~= "" and rt.lastStunLabel or "Stun") .. ")"
 			elseif gojoHazard then
 				rt.modeLabel = gojoHazard.reason
+			elseif stayStunAir then
+				rt.modeLabel = "Stun Escape (" .. (rt.lastStunLabel ~= "" and rt.lastStunLabel or "Stun") .. ")"
 			else
 				rt.modeLabel = isGojoMap and "Gojo High-Sky Weave (+54y)" or "Air Evade (Skills CD)"
 			end
@@ -7990,62 +9744,6 @@ local PVECombat = (function()
 		if not skillOrCutsceneProtected and not isSkillCommitHoldActive(target, hrp, now) and tryCollectBestDrop(hrp.Position, hrp, hpPct) then
 			rt.modeLabel = "Collecting Drop"
 			return
-		end
-
-		local canPhaseBlink = cfg.PhaseBlinkMode
-			and cfg.AutoFarm
-			and not stayStunAir
-			and not gojoHazard
-			and not bossDomain
-			and not rt.inLowHpRetreat
-			and not climbBreak
-			and not manualEvading
-			and not gojoEntering
-			and not target.isBurrowed
-			and rt.allSkillsOnCD
-			and not rt.hasReadyGear
-			and not skillOrCutsceneProtected
-			and not sp.isHardCutsceneOrCinematicLock(nil)
-		if not canPhaseBlink then
-			rt.phaseBlinkOut = false
-			rt.phaseBlinkNextSwitchAt = 0
-		else
-			if rt.phaseBlinkNextSwitchAt == 0 or now >= rt.phaseBlinkNextSwitchAt then
-				rt.phaseBlinkOut = not rt.phaseBlinkOut
-				if rt.phaseBlinkOut then
-					rt.phaseBlinkNextSwitchAt = now + 0.32
-				else
-					rt.phaseBlinkNextSwitchAt = now + 0.38
-				end
-			end
-			if rt.phaseBlinkOut then
-				if rt.m1Active then
-					setM1State(false)
-				end
-				local bAimPart = sp.getTargetAimPart(target) or target.root
-				local bFlatLook = Vector3.new(target.root.CFrame.LookVector.X, 0, target.root.CFrame.LookVector.Z)
-				local backUnit = bFlatLook.Magnitude >= 0.05 and (-bFlatLook.Unit) or Vector3.new(0, 0, 1)
-				local outY = math.max(groundY + 12.5, target.root.Position.Y + 10.5)
-				if (outY - target.root.Position.Y) > 16 then
-					outY = target.root.Position.Y + 12.5
-				end
-				local blinkPos = Vector3.new(
-					target.root.Position.X + backUnit.X * 21,
-					outY,
-					target.root.Position.Z + backUnit.Z * 21
-				)
-				local bDelta = blinkPos - bAimPart.Position
-				if bDelta.Magnitude > 30 then
-					blinkPos = bAimPart.Position + bDelta.Unit * 28
-					if blinkPos.Y < (groundY + 12.5) then
-						blinkPos = Vector3.new(blinkPos.X, groundY + 12.5, blinkPos.Z)
-					end
-				end
-				local lookAtBoss = Vector3.new(bAimPart.Position.X, blinkPos.Y, bAimPart.Position.Z)
-				teleportZeroVel(hrp, CFrame.lookAt(blinkPos, lookAtBoss), true)
-				rt.modeLabel = "Phase Blink (Whiff Out)"
-				return
-			end
 		end
 
 		local holdSkillCommit = positionAndAttackTarget(hrp, hum, target, groundY, now, 15)
@@ -8206,14 +9904,6 @@ local PVECombat = (function()
 		end
 		rt.listenersBound = true
 		ensureDeltaMobileAntiCamLock()
-		if not rt.camAimBound then
-			rt.camAimBound = true
-			pcall(function()
-				RunService:BindToRenderStep("ZeroSnowPVE_CombatAimLock", Enum.RenderPriority.Camera.Value + 3, function()
-					sp.stepCombatAimRender()
-				end)
-			end)
-		end
 
 		local genNet = GameBridge:GetNetwork("GeneralPacket")
 		if type(genNet) == "table" and type(genNet.AwakeningUpdate) == "table" and type(genNet.AwakeningUpdate.listen) == "function" then
@@ -8237,20 +9927,9 @@ local PVECombat = (function()
 						end
 						rt.activeStates[pkt.name] = os.clock()
 						if stunMap[pkt.name] then
-							local tNow = os.clock()
 							rt.lastStunLabel = pkt.name
-							rt.lastStunAt = tNow
 							if cfg.AutoFarm then
-								rt.stunEvadeUntil = math.max(rt.stunEvadeUntil, tNow + 0.95)
-								if not isHardCutsceneOrAnchorLocked() and not sp.hasCombatState("TrueIFrame") and not sp.hasCombatState("Godmode") then
-									clearSkillCommitInsurance()
-									if rt.blockingActive then
-										setBlockState(false)
-									end
-									rt.autoBlockUntil = 0
-									rt.autoBlockLookPos = nil
-									rt.autoBlockReason = ""
-								end
+								rt.stunEvadeUntil = math.max(rt.stunEvadeUntil, os.clock() + 0.95)
 							end
 						end
 					end)
@@ -8374,34 +10053,6 @@ local PVECombat = (function()
 			end)
 		end
 
-		local abBridge = GameBridge:GetClientBridge("Ability")
-		if abBridge and type(abBridge.Connect) == "function" then
-			pcall(function()
-				abBridge:Connect(function(pkt)
-					if rt.destroyed or type(pkt) ~= "table" then
-						return
-					end
-					if pkt.Type == "Failed" and type(pkt.Name) == "string" and pkt.Name ~= "" then
-						local tNow = os.clock()
-						rt.serverFailedAt[pkt.Name] = tNow + 1.25
-						rt.slotFailUntil[pkt.Name] = math.max(rt.slotFailUntil[pkt.Name] or 0, tNow + 0.55)
-						local hc = getCombatController("Hotbar/HotbarController")
-						local slotIdx = (hc and type(hc.NamesMap) == "table") and hc.NamesMap[pkt.Name] or nil
-						if type(slotIdx) == "number" then
-							rt.slotFailUntil[slotIdx] = math.max(rt.slotFailUntil[slotIdx] or 0, tNow + 0.55)
-						end
-						if pkt.Name == rt.skillCommitSkill then
-							clearSkillCommitInsurance()
-						end
-						if pkt.Name == rt.chargeAbilityName or rt.chargeObj ~= nil then
-							rt.chargeObj = nil
-							rt.chargeAbilityName = ""
-						end
-					end
-				end)
-			end)
-		end
-
 		if LocalPlayer and not rt.charConn then
 			rt.charConn = LocalPlayer.CharacterAdded:Connect(function()
 				table.clear(rt.activeStates)
@@ -8414,9 +10065,6 @@ local PVECombat = (function()
 				rt.blockCooldownUntil = 0
 				rt.skillSlotCursor = 1
 				table.clear(rt.slotFailUntil)
-				table.clear(rt.serverFailedAt)
-				table.clear(rt.recentRecastEligible)
-				rt.groundSnapAt = 0
 				rt.gearBackoffUntil = 0
 				rt.hasReadyGear = false
 				rt.activeTargetModel = nil
@@ -8442,8 +10090,6 @@ local PVECombat = (function()
 				rt.hudEnergyToggled = nil
 				rt.targetRagdollOrDown = false
 				rt.targetGetUpIFrame = false
-				rt.phaseBlinkOut = false
-				rt.phaseBlinkNextSwitchAt = 0
 				rt.nextNormalSkillAt = 0
 				rt.lastGroundY = nil
 				rt.stableFloorY = nil
@@ -8473,7 +10119,6 @@ local PVECombat = (function()
 					return
 				end
 				local now = os.clock()
-				sp.followActiveCommit(now)
 				if (now - rt.lastLoopAt) < 0.05 then
 					return
 				end
@@ -8507,9 +10152,6 @@ local PVECombat = (function()
 
 	function CombatMod:SetAutoFarm(b: boolean)
 		cfg.AutoFarm = b == true
-		if rt.autoFarmChangedCb then
-			pcall(rt.autoFarmChangedCb, cfg.AutoFarm)
-		end
 		if cfg.AutoFarm then
 			bindRuntimeLoops()
 		else
@@ -8529,9 +10171,6 @@ local PVECombat = (function()
 			rt.blockCooldownUntil = 0
 			rt.gearBackoffUntil = 0
 			table.clear(rt.slotFailUntil)
-			table.clear(rt.serverFailedAt)
-			table.clear(rt.recentRecastEligible)
-			rt.groundSnapAt = 0
 			rt.hasReadyGear = false
 			rt.activeTargetModel = nil
 			rt.activeTargetHp = 0
@@ -8554,9 +10193,6 @@ local PVECombat = (function()
 			rt.pendingCeSyncUntil = 0
 			rt.pendingCeExpected = nil
 			rt.hudEnergyToggled = nil
-			rt.phaseBlinkOut = false
-			rt.phaseBlinkNextSwitchAt = 0
-			rt.activeTargetObj = nil
 			clearSkillCommitInsurance()
 			if rt.m1Active then
 				setM1State(false)
@@ -8581,49 +10217,7 @@ local PVECombat = (function()
 		end
 	end
 
-	function CombatMod:SetCCLockMode(b: boolean)
-		cfg.CCLockMode = (b == true)
-	end
-
-	function CombatMod:SetPhaseBlinkMode(b: boolean)
-		cfg.PhaseBlinkMode = (b == true)
-		if not cfg.PhaseBlinkMode then
-			rt.phaseBlinkOut = false
-			rt.phaseBlinkNextSwitchAt = 0
-		end
-	end
-
 	CombatMod._sp = sp
-
-	function CombatMod:SetAutoFarmChangedCallback(cb: (boolean) -> ())
-		rt.autoFarmChangedCb = cb
-		if cb then
-			pcall(cb, cfg.AutoFarm)
-		end
-	end
-
-	function CombatMod:GetAutoAimTarget(): (boolean, Model?, BasePart?)
-		if rt.destroyed or not cfg.AutoFarm then
-			return false, nil, nil
-		end
-		local mdl = rt.activeTargetModel
-		if not (mdl and mdl.Parent) then
-			local _, hrp = GameBridge:GetCharacterParts()
-			if hrp then
-				local cand = findBestEnemy(hrp.Position)
-				if type(cand) == "table" and cand.model then
-					mdl = cand.model
-				end
-			end
-		end
-		if not (mdl and mdl.Parent) then
-			return true, nil, nil
-		end
-		local nc = resolveNpcConstants()
-		local hb = mdl:FindFirstChild(nc.HurtboxName or "NPCHurtbox")
-		local aimP = (hb and hb:IsA("BasePart")) and hb or mdl.PrimaryPart
-		return true, mdl, aimP
-	end
 
 	function CombatMod:GetStatusText(): string
 		local char, _, hum = GameBridge:GetCharacterParts()
@@ -8664,22 +10258,12 @@ local PVECombat = (function()
 		rt.destroyed = true
 		cfg.AutoFarm = false
 		cfg.AutoAwaken = false
-		cfg.CCLockMode = false
-		cfg.PhaseBlinkMode = false
-		rt.phaseBlinkOut = false
-		rt.phaseBlinkNextSwitchAt = 0
-		rt.activeTargetObj = nil
-		rt.skillCommitAnimNames = {}
 		setM1State(false)
 		setBlockState(false)
 		destroyHoverStabilizer()
 		if rt.camLockBound then
 			rt.camLockBound = false
 			pcall(RunService.UnbindFromRenderStep, RunService, CAM_LOCK_BIND)
-		end
-		if rt.camAimBound then
-			rt.camAimBound = false
-			pcall(RunService.UnbindFromRenderStep, RunService, "ZeroSnowPVE_CombatAimLock")
 		end
 		restoreCameraHandlerModule()
 		if rt.hbConn then
@@ -8703,1699 +10287,9 @@ local PVECombat = (function()
 	return CombatMod
 end)()
 
--- === MODULE: CombatAssist ===
-local CombatAssist = (function()
-	local Players = game:GetService("Players")
-	local ReplicatedStorage = game:GetService("ReplicatedStorage")
-	local RunService = game:GetService("RunService")
-	local Workspace = game:GetService("Workspace")
-
-	local LocalPlayer = Players.LocalPlayer
-
-	local cfg = {
-		FastCast = false,
-		NoCDMobility = false,
-		AntiSlowdown = false,
-		AutoEvasive = false,
-		AutoQTE = false,
-		AutoAim = false,
-	}
-	local aimTargetProvider: (() -> (boolean, Model?, BasePart?))? = nil
-
-	local originals: { [string]: { tbl: any, field: string, fn: any } } = {}
-	local wrappers: { [string]: any } = {}
-	local installed: { [string]: boolean } = {}
-	local origJumpFatigue: { [Model]: { val: any } } = {}
-	local qteCancels: { [any]: () -> () } = {}
-
-	local rt = {
-		destroyed = false,
-		inited = false,
-		stateAddedConn = nil :: any,
-		evasiveHbConn = nil :: RBXScriptConnection?,
-		charConn = nil :: RBXScriptConnection?,
-		lastEvasiveAt = 0,
-		lastLoopCheckAt = 0,
-		lastQteToken = 0,
-		rpsIdx = 0,
-		stateEnumRef = nil :: any,
-		dirEnumRef = nil :: any,
-	}
-
-	local MOBILITY_CD_KEYS: { [string]: boolean } = {
-		dsh = true,
-		Dash = true,
-		DashHit = true,
-		DashBack = true,
-		AirDash = true,
-		Geppo = true,
-		DoubleJump = true,
-		Slide = true,
-		RagdollCancel = true,
-		RCB = true,
-	}
-
-	local TAKABA_TRIVIA_ANSWERS: { [number]: number } = {
-		[1] = 2,
-		[2] = 4,
-		[3] = 2,
-		[4] = 4,
-		[5] = 3,
-		[6] = 3,
-		[7] = 4,
-		[8] = 2,
-		[9] = 2,
-		[10] = 1,
-		[11] = 4,
-		[12] = 3,
-	}
-
-	local Assist = {}
-
-	local function isFrozenTable(tbl: any): boolean
-		if type(tbl) ~= "table" then
-			return true
-		end
-		if type(table.isfrozen) == "function" then
-			local ok, frz = pcall(table.isfrozen, tbl)
-			if ok and frz == true then
-				return true
-			end
-		end
-		return false
-	end
-
-	local function isMobilityCooldownKey(name: any): boolean
-		if type(name) ~= "string" or name == "" then
-			return false
-		end
-		if MOBILITY_CD_KEYS[name] then
-			return true
-		end
-		if string.sub(name, 1, 21) == "DaburaLightSpeedDash_" then
-			return true
-		end
-		if string.find(name, "LightSpeed", 1, true) ~= nil then
-			return true
-		end
-		return false
-	end
-
-	local function resolveStateEnum(): any
-		if rt.stateEnumRef then
-			return rt.stateEnumRef
-		end
-		local rsShared = ReplicatedStorage:FindFirstChild("Shared")
-		local enumsFolder = rsShared and rsShared:FindFirstChild("Enums")
-		local stFolder = enumsFolder and enumsFolder:FindFirstChild("State")
-		local stInst = stFolder and stFolder:FindFirstChild("StateEnum")
-		if stInst then
-			local mod = GameBridge:SafeRequire(stInst, 0.25)
-			if type(mod) == "table" then
-				rt.stateEnumRef = mod
-				return mod
-			end
-		end
-		return nil
-	end
-
-	local function resolveStateCode(key: string, fallback: string): string
-		local se = resolveStateEnum()
-		if se and type(se[key]) == "string" and se[key] ~= "" then
-			return se[key]
-		end
-		return fallback
-	end
-
-	local function resolveDirectionBack(): string
-		if not rt.dirEnumRef and not GameBridge:IsUiBuildMode() then
-			local rsShared = ReplicatedStorage:FindFirstChild("Shared")
-			local enumsFolder = rsShared and rsShared:FindFirstChild("Enums")
-			local movFolder = enumsFolder and enumsFolder:FindFirstChild("Movement")
-			local dirInst = movFolder and movFolder:FindFirstChild("DirectionEnum")
-			if dirInst then
-				local mod = GameBridge:SafeRequire(dirInst, 0.25)
-				if type(mod) == "table" then
-					rt.dirEnumRef = mod
-				end
-			end
-		end
-		if rt.dirEnumRef and rt.dirEnumRef.Back ~= nil then
-			return rt.dirEnumRef.Back
-		end
-		return "s"
-	end
-
-	local function getCtrl(relPath: string): any
-		local cached = GameBridge:GetCachedController(relPath, false)
-		if cached ~= nil then
-			return cached
-		end
-		if GameBridge:IsUiBuildMode() then
-			return nil
-		end
-		return GameBridge:TryRequireControllerTimed(relPath, false, 0.25)
-	end
-
-	local function getEffectsModule(): any
-		if GameBridge:IsUiBuildMode() then
-			return nil
-		end
-		local rsShared = ReplicatedStorage:FindFirstChild("Shared")
-		local fxInst = rsShared and rsShared:FindFirstChild("Effects")
-		if fxInst and fxInst:IsA("ModuleScript") then
-			local cached = GameBridge:GetCachedModule(fxInst)
-			if cached ~= nil then
-				return cached
-			end
-			return GameBridge:SafeRequireTimed(fxInst, 0.25)
-		end
-		return nil
-	end
-
-	local function isCutsceneOrAnchored(char: Model?): boolean
-		if LocalPlayer and LocalPlayer:GetAttribute("CameraCutscene") == true then
-			return true
-		end
-		if char then
-			if char:GetAttribute("CameraCutscene") == true then
-				return true
-			end
-			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if hrp and hrp:IsA("BasePart") and hrp.Anchored then
-				return true
-			end
-		end
-		return false
-	end
-
-	local function ensureNoJumpFatigue(char: Model?)
-		if not char or not char.Parent then
-			return
-		end
-		if origJumpFatigue[char] == nil then
-			local okCur, curVal = pcall(function()
-				return char:GetAttribute("NoJumpFatigue")
-			end)
-			local prevVal: any = nil
-			if okCur then
-				prevVal = curVal
-			end
-			origJumpFatigue[char] = { val = prevVal }
-		end
-		pcall(function()
-			if char:GetAttribute("NoJumpFatigue") ~= true then
-				char:SetAttribute("NoJumpFatigue", true)
-			end
-		end)
-	end
-
-	local function restoreAllJumpFatigue()
-		local chCtrl = getCtrl("Character/CharacterController")
-		for charModel, rec in pairs(origJumpFatigue) do
-			if charModel and charModel.Parent then
-				pcall(function()
-					charModel:SetAttribute("NoJumpFatigue", rec.val)
-					local hum = charModel:FindFirstChildOfClass("Humanoid")
-					if hum and chCtrl and type(chCtrl.BaseJumpHeight) == "number" then
-						hum.JumpHeight = chCtrl.BaseJumpHeight
-					end
-				end)
-			end
-		end
-		table.clear(origJumpFatigue)
-	end
-
-	local function clearCooldownThreads(tbl: any, pred: (string) -> boolean)
-		if type(tbl) ~= "table" then
-			return
-		end
-		local toClear: { string } = {}
-		for k in pairs(tbl) do
-			if type(k) == "string" and pred(k) then
-				table.insert(toClear, k)
-			end
-		end
-		for _, k in ipairs(toClear) do
-			local v = tbl[k]
-			if type(v) == "thread" then
-				pcall(task.cancel, v)
-			end
-			tbl[k] = nil
-		end
-	end
-
-	local function purgeActiveClientCooldowns()
-		local cc = getCtrl("Cooldown/CooldownController")
-		if type(cc) == "table" and type(cc.ClientCooldowns) == "table" then
-			clearCooldownThreads(cc.ClientCooldowns, function(k)
-				if k == "CursedEnergy" then
-					return false
-				end
-				if cfg.FastCast then
-					return true
-				end
-				if cfg.NoCDMobility and isMobilityCooldownKey(k) then
-					return true
-				end
-				return false
-			end)
-		end
-		if cfg.FastCast then
-			local sc = getCtrl("State/StateController")
-			local castCode = resolveStateCode("Cast", "cst")
-			if type(sc) == "table" and type(sc.ClientStates) == "table" and sc.ClientStates[castCode] ~= nil then
-				if type(sc.RemoveClientState) == "function" then
-					pcall(sc.RemoveClientState, sc, castCode, true)
-				else
-					sc.ClientStates[castCode] = nil
-				end
-			end
-		end
-	end
-
-	local function applyHook(slotKey: string, tbl: any, field: string, makeWrapper: (any) -> any, wantActive: boolean)
-		if type(tbl) ~= "table" or isFrozenTable(tbl) then
-			return
-		end
-		local prevOrig = originals[slotKey]
-		if prevOrig ~= nil and prevOrig.tbl ~= tbl then
-			if type(prevOrig.tbl) == "table" and not isFrozenTable(prevOrig.tbl) and prevOrig.tbl[prevOrig.field] ~= prevOrig.fn then
-				pcall(function()
-					prevOrig.tbl[prevOrig.field] = prevOrig.fn
-				end)
-			end
-			originals[slotKey] = nil
-			wrappers[slotKey] = nil
-			installed[slotKey] = false
-		end
-		if originals[slotKey] == nil then
-			local cur = tbl[field]
-			if type(cur) == "function" and cur ~= wrappers[slotKey] then
-				originals[slotKey] = {
-					tbl = tbl,
-					field = field,
-					fn = cur,
-				}
-			end
-		end
-		local orig = originals[slotKey]
-		if not orig then
-			return
-		end
-		if wantActive then
-			if not wrappers[slotKey] then
-				wrappers[slotKey] = makeWrapper(orig.fn)
-			end
-			if tbl[field] ~= wrappers[slotKey] then
-				pcall(function()
-					tbl[field] = wrappers[slotKey]
-				end)
-			end
-			installed[slotKey] = (tbl[field] == wrappers[slotKey])
-		else
-			if tbl[field] ~= orig.fn then
-				pcall(function()
-					tbl[field] = orig.fn
-				end)
-			end
-			installed[slotKey] = false
-		end
-	end
-
-	local function registerQteTask(fn: () -> ()): number
-		rt.lastQteToken += 1
-		local tok = rt.lastQteToken
-		qteCancels[tok] = fn
-		return tok
-	end
-
-	local function clearQteTask(tok: number)
-		qteCancels[tok] = nil
-	end
-
-	local function cancelAllQteTasks()
-		local list: { () -> () } = {}
-		for _, fn in pairs(qteCancels) do
-			table.insert(list, fn)
-		end
-		table.clear(qteCancels)
-		for _, fn in ipairs(list) do
-			pcall(fn)
-		end
-	end
-
-	local function getSkillsPacket(): any
-		return GameBridge:GetNetwork("SkillsPacket", true, 0.4)
-	end
-
-	local function resolveTakabaTriviaAnswer(qIdx: any): number
-		local idxNum = tonumber(qIdx)
-		if idxNum then
-			local dataMod = GameBridge:GetSharedData("Ability/Takaba/TakabaAwaken", false, 0.25)
-			if type(dataMod) == "table" and type(dataMod.Trivia) == "table" and type(dataMod.Trivia.Questions) == "table" then
-				local entry = dataMod.Trivia.Questions[idxNum]
-				if type(entry) == "table" and type(entry.Answer) == "number" then
-					return entry.Answer
-				end
-			end
-			if TAKABA_TRIVIA_ANSWERS[idxNum] ~= nil then
-				return TAKABA_TRIVIA_ANSWERS[idxNum]
-			end
-		end
-		return 1
-	end
-
-	local function chooseTakabaEvent(props: any): string
-		if type(props) ~= "table" or type(props.Events) ~= "table" then
-			return "Trivia"
-		end
-		local disabledMap: { [string]: boolean } = {}
-		if type(props.DisabledEvents) == "table" then
-			for _, name in ipairs(props.DisabledEvents) do
-				disabledMap[tostring(name)] = true
-			end
-		end
-		for _, name in ipairs(props.Events) do
-			if name == "Trivia" and not disabledMap["Trivia"] then
-				return "Trivia"
-			end
-		end
-		for _, name in ipairs(props.Events) do
-			if not disabledMap[tostring(name)] then
-				return tostring(name)
-			end
-		end
-		return tostring(props.Events[1] or "Trivia")
-	end
-
-	local function handleCastEffectQte(origFn: any, effectType: any, effectName: any, target: any, props: any): any
-		if rt.destroyed or not cfg.AutoQTE or type(effectName) ~= "string" then
-			return origFn(effectType, effectName, target, props)
-		end
-		local myChar = LocalPlayer and LocalPlayer.Character
-		local isSelfTarget = (target == nil) or (myChar ~= nil and target == myChar)
-
-		if effectName == "TakabaAwakenEventPrompt" and type(props) == "table" and props.SessionId ~= nil then
-			local cancelled = false
-			local tok = 0
-			tok = registerQteTask(function()
-				cancelled = true
-			end)
-			local sessId = props.SessionId
-			local evName = chooseTakabaEvent(props)
-			task.delay(0.12, function()
-				clearQteTask(tok)
-				if cancelled or rt.destroyed or not cfg.AutoQTE then
-					return
-				end
-				local spNet = getSkillsPacket()
-				if type(spNet) == "table" and type(spNet.TakabaAwakenEventChoice) == "table" and type(spNet.TakabaAwakenEventChoice.send) == "function" then
-					pcall(spNet.TakabaAwakenEventChoice.send, {
-						SessionId = sessId,
-						EventName = evName,
-					})
-				end
-			end)
-			return function()
-				cancelled = true
-				clearQteTask(tok)
-			end
-		elseif effectName == "TakabaRockPaperScissorsPrompt" and type(props) == "table" and props.SessionId ~= nil then
-			local cancelled = false
-			local tok = 0
-			tok = registerQteTask(function()
-				cancelled = true
-			end)
-			local sessId = props.SessionId
-			rt.rpsIdx = (rt.rpsIdx % 3) + 1
-			local choices = { "Rock", "Paper", "Scissors" }
-			local choice = choices[rt.rpsIdx]
-			task.delay(0.12, function()
-				clearQteTask(tok)
-				if cancelled or rt.destroyed or not cfg.AutoQTE then
-					return
-				end
-				local spNet = getSkillsPacket()
-				if type(spNet) == "table" and type(spNet.TakabaRockPaperScissorsChoice) == "table" and type(spNet.TakabaRockPaperScissorsChoice.send) == "function" then
-					pcall(spNet.TakabaRockPaperScissorsChoice.send, {
-						SessionId = sessId,
-						Choice = choice,
-					})
-				end
-			end)
-			return function()
-				cancelled = true
-				clearQteTask(tok)
-			end
-		elseif effectName == "TakabaTriviaPrompt" and type(props) == "table" and props.SessionId ~= nil then
-			local cancelled = false
-			local tok = 0
-			tok = registerQteTask(function()
-				cancelled = true
-			end)
-			local sessId = props.SessionId
-			local ansIdx = resolveTakabaTriviaAnswer(props.QuestionIndex)
-			task.delay(0.12, function()
-				clearQteTask(tok)
-				if cancelled or rt.destroyed or not cfg.AutoQTE then
-					return
-				end
-				local spNet = getSkillsPacket()
-				if type(spNet) == "table" and type(spNet.TakabaTriviaAnswer) == "table" and type(spNet.TakabaTriviaAnswer.send) == "function" then
-					pcall(spNet.TakabaTriviaAnswer.send, {
-						SessionId = sessId,
-						AnswerIndex = ansIdx,
-					})
-				end
-			end)
-			return function()
-				cancelled = true
-				clearQteTask(tok)
-			end
-		elseif effectName == "SuperCutQTE" and isSelfTarget then
-			local cancelled = false
-			local tok = 0
-			tok = registerQteTask(function()
-				cancelled = true
-			end)
-			task.delay(0.73, function()
-				clearQteTask(tok)
-				if cancelled or rt.destroyed or not cfg.AutoQTE then
-					return
-				end
-				local spNet = getSkillsPacket()
-				if type(spNet) == "table" and type(spNet.MiwaSuperslashQTE) == "table" and type(spNet.MiwaSuperslashQTE.send) == "function" then
-					pcall(spNet.MiwaSuperslashQTE.send)
-				end
-			end)
-			return function()
-				cancelled = true
-				clearQteTask(tok)
-			end
-		elseif effectName == "SSKRecastQTE" and isSelfTarget then
-			local cancelled = false
-			local tok = 0
-			tok = registerQteTask(function()
-				cancelled = true
-			end)
-			task.delay(0.48, function()
-				clearQteTask(tok)
-				if cancelled or rt.destroyed or not cfg.AutoQTE then
-					return
-				end
-				local spNet = getSkillsPacket()
-				if type(spNet) == "table" and type(spNet.SSKRecastQTE) == "table" and type(spNet.SSKRecastQTE.send) == "function" then
-					pcall(spNet.SSKRecastQTE.send)
-				end
-			end)
-			return function()
-				cancelled = true
-				clearQteTask(tok)
-			end
-		elseif effectName == "IsohNCRecastQTE" and isSelfTarget then
-			local cancelled = false
-			local tok = 0
-			tok = registerQteTask(function()
-				cancelled = true
-			end)
-			local stepVal = (type(props) == "table" and tonumber(props.Step)) or 1
-			task.delay(0.48, function()
-				clearQteTask(tok)
-				if cancelled or rt.destroyed or not cfg.AutoQTE then
-					return
-				end
-				local spNet = getSkillsPacket()
-				if type(spNet) == "table" and type(spNet.IsohNCRecastQTE) == "table" and type(spNet.IsohNCRecastQTE.send) == "function" then
-					pcall(spNet.IsohNCRecastQTE.send, {
-						Step = stepVal,
-						Success = true,
-					})
-				end
-			end)
-			return function()
-				cancelled = true
-				clearQteTask(tok)
-			end
-		elseif effectName == "CapitalPunishmentQTE" and isSelfTarget and type(props) == "table" and type(props.Session) == "number" then
-			local cancelled = false
-			local tok = 0
-			tok = registerQteTask(function()
-				cancelled = true
-			end)
-			local sessionId = props.Session
-			task.delay(0.77, function()
-				clearQteTask(tok)
-				if cancelled or rt.destroyed or not cfg.AutoQTE then
-					return
-				end
-				GameBridge:FireClientBridge("HigurumaCapitalPunishment", {
-					Session = sessionId,
-					Kind = "Qte",
-					Result = 1,
-				})
-			end)
-			return function()
-				cancelled = true
-				clearQteTask(tok)
-			end
-		elseif effectName == "HigurumaExecutionQTE" and isSelfTarget and type(props) == "table" and type(props.Session) == "number" and type(props.Round) == "number" then
-			local cancelled = false
-			local tok = 0
-			tok = registerQteTask(function()
-				cancelled = true
-			end)
-			local sessionId = props.Session
-			local roundNum = props.Round
-			task.delay(1.11, function()
-				clearQteTask(tok)
-				if cancelled or rt.destroyed or not cfg.AutoQTE then
-					return
-				end
-				GameBridge:FireClientBridge("HigurumaExecution", {
-					Session = sessionId,
-					Kind = "Qte",
-					Round = roundNum,
-					Result = 1,
-				})
-			end)
-			return function()
-				cancelled = true
-				clearQteTask(tok)
-			end
-		elseif effectName == "MahoragaDivineQTE" then
-			local alive = true
-			local sentDefender = false
-			local tok = 0
-			tok = registerQteTask(function()
-				alive = false
-			end)
-			local isAttacker = (myChar ~= nil and target == myChar)
-			if isAttacker then
-				task.spawn(function()
-					task.wait(0.35)
-					local endAt = os.clock() + 12.0
-					while alive and not rt.destroyed and cfg.AutoQTE and os.clock() < endAt do
-						local spNet = getSkillsPacket()
-						if type(spNet) == "table" and type(spNet.DivineLoopAttacker) == "table" and type(spNet.DivineLoopAttacker.send) == "function" then
-							pcall(spNet.DivineLoopAttacker.send, true)
-						end
-						task.wait(0.62)
-					end
-					clearQteTask(tok)
-				end)
-			end
-			return function()
-				alive = false
-				clearQteTask(tok)
-				if not isAttacker and not sentDefender and not rt.destroyed and cfg.AutoQTE then
-					sentDefender = true
-					local spNet = getSkillsPacket()
-					if type(spNet) == "table" and type(spNet.DivineLoopDefender) == "table" and type(spNet.DivineLoopDefender.send) == "function" then
-						pcall(spNet.DivineLoopDefender.send, 126)
-					end
-				end
-			end
-		elseif effectName == "DivineComboLoop" then
-			local origCleanup = origFn(effectType, effectName, target, props)
-			local isAttacker = (myChar ~= nil and target == myChar)
-			local isDefender = (not isAttacker) and (myChar ~= nil and type(props) == "table" and props.Target == myChar)
-			local alive = true
-			local sentDefender = false
-			local tok = 0
-			tok = registerQteTask(function()
-				alive = false
-			end)
-			if isAttacker then
-				task.spawn(function()
-					task.wait(0.45)
-					local endAt = os.clock() + 12.0
-					while alive and not rt.destroyed and cfg.AutoQTE and os.clock() < endAt do
-						local spNet = getSkillsPacket()
-						if type(spNet) == "table" and type(spNet.DivineLoopAttacker) == "table" and type(spNet.DivineLoopAttacker.send) == "function" then
-							pcall(spNet.DivineLoopAttacker.send, true)
-						end
-						task.wait(0.62)
-					end
-					clearQteTask(tok)
-				end)
-			end
-			return function(...)
-				alive = false
-				clearQteTask(tok)
-				local cleanRes = nil
-				if type(origCleanup) == "function" then
-					cleanRes = origCleanup(...)
-				end
-				if isDefender and not sentDefender and not rt.destroyed and cfg.AutoQTE then
-					sentDefender = true
-					local spNet = getSkillsPacket()
-					if type(spNet) == "table" and type(spNet.DivineLoopDefender) == "table" and type(spNet.DivineLoopDefender.send) == "function" then
-						pcall(spNet.DivineLoopDefender.send, 126)
-					end
-				end
-				return cleanRes
-			end
-		elseif effectName == "OrderTug" then
-			local origCleanup = origFn(effectType, effectName, target, props)
-			local isParticipant = (type(props) == "table" and props.StoryParent == nil and (props.Side == "Attacker" or props.Side == "Victim"))
-			if not isParticipant then
-				return origCleanup
-			end
-			local alive = true
-			local tok = 0
-			tok = registerQteTask(function()
-				alive = false
-			end)
-			task.spawn(function()
-				task.wait(0.38)
-				local endAt = os.clock() + 6.5
-				while alive and not rt.destroyed and cfg.AutoQTE and os.clock() < endAt do
-					local spNet = getSkillsPacket()
-					if type(spNet) == "table" and type(spNet.OrderTugPress) == "table" and type(spNet.OrderTugPress.send) == "function" then
-						pcall(spNet.OrderTugPress.send)
-					end
-					task.wait(0.11)
-				end
-				clearQteTask(tok)
-			end)
-			return function(...)
-				alive = false
-				clearQteTask(tok)
-				if type(origCleanup) == "function" then
-					return origCleanup(...)
-				end
-			end
-		elseif effectName == "ZombieTackleQTE" then
-			local origCleanup = origFn(effectType, effectName, target, props)
-			local isParticipant = (type(props) == "table" and props.StoryParent == nil and (props.Side == "Zombie" or props.Side == "Victim" or (myChar ~= nil and props.Victim == myChar)))
-			if not isParticipant then
-				return origCleanup
-			end
-			local alive = true
-			local tok = 0
-			tok = registerQteTask(function()
-				alive = false
-			end)
-			task.spawn(function()
-				task.wait(0.38)
-				local endAt = os.clock() + 6.5
-				while alive and not rt.destroyed and cfg.AutoQTE and os.clock() < endAt do
-					GameBridge:FireClientBridge("Zombies", { Type = "Mash" })
-					task.wait(0.11)
-				end
-				clearQteTask(tok)
-			end)
-			return function(...)
-				alive = false
-				clearQteTask(tok)
-				if type(origCleanup) == "function" then
-					return origCleanup(...)
-				end
-			end
-		elseif effectName == "UnderArrestClash" and type(props) == "table" and props.SessionId ~= nil then
-			local origCleanup = origFn(effectType, effectName, target, props)
-			local isParticipant = (props.StoryParent == nil) and (myChar ~= nil and (target == myChar or props.Character1 == myChar or props.Character2 == myChar))
-			if not isParticipant then
-				return origCleanup
-			end
-			local alive = true
-			local tok = 0
-			tok = registerQteTask(function()
-				alive = false
-			end)
-			local sessId = props.SessionId
-			local stepSec = math.max(tonumber(props.PressInterval) or 0.085, 0.09)
-			local durSec = tonumber(props.Duration) or 2.35
-			if type(props.EndTime) == "number" then
-				durSec = math.max(props.EndTime - Workspace:GetServerTimeNow(), 0.25)
-			end
-			durSec = math.clamp(durSec + 0.35, 0.5, 5.5)
-			task.spawn(function()
-				local endAt = os.clock() + durSec
-				while alive and not rt.destroyed and cfg.AutoQTE and os.clock() < endAt do
-					local spNet = getSkillsPacket()
-					if type(spNet) == "table" and type(spNet.UnderArrestClashPress) == "table" and type(spNet.UnderArrestClashPress.send) == "function" then
-						pcall(spNet.UnderArrestClashPress.send, sessId)
-					end
-					task.wait(stepSec)
-				end
-				clearQteTask(tok)
-			end)
-			return function(...)
-				alive = false
-				clearQteTask(tok)
-				if type(origCleanup) == "function" then
-					return origCleanup(...)
-				end
-			end
-		end
-		return origFn(effectType, effectName, target, props)
-	end
-
-	local function tryAutoEvasive(now: number)
-		if rt.destroyed or not cfg.AutoEvasive then
-			return
-		end
-		if (now - rt.lastEvasiveAt) < 0.45 then
-			return
-		end
-		local char, hrp, hum = GameBridge:GetCharacterParts()
-		if not char or not hrp or not hum or hum.Health <= 0 or isCutsceneOrAnchored(char) then
-			return
-		end
-		local sc = getCtrl("State/StateController")
-		local cc = getCtrl("Cooldown/CooldownController")
-		if type(sc) ~= "table" or type(sc.GetState) ~= "function" then
-			return
-		end
-		local ragCode = resolveStateCode("Ragdoll", "rag")
-		local tStCode = resolveStateCode("TrueStun", "tSt")
-		local hStCode = resolveStateCode("HardStun", "hSt")
-		local deadCode = resolveStateCode("Dead", "dead")
-		local okRag, hasRag = pcall(sc.GetState, sc, ragCode)
-		if not okRag or hasRag == nil then
-			return
-		end
-		local okBlock, blocked = pcall(function()
-			return sc:GetState(tStCode) ~= nil or sc:GetState(hStCode) ~= nil or sc:GetState(deadCode) ~= nil
-		end)
-		if okBlock and blocked == true then
-			return
-		end
-		if type(cc) == "table" then
-			local srvCds = type(cc.Cooldowns) == "table" and cc.Cooldowns or nil
-			if srvCds and (srvCds["RagdollCancel"] ~= nil or srvCds["RCB"] ~= nil) then
-				return
-			end
-			local origCheckRec = originals["Cooldown.Check"]
-			local checkFn = (origCheckRec and origCheckRec.fn) or cc.Check
-			if type(checkFn) == "function" then
-				local okCd, onCd = pcall(function()
-					return checkFn(cc, "RagdollCancel") == true or checkFn(cc, "RCB") == true
-				end)
-				if okCd and onCd == true then
-					return
-				end
-			end
-		end
-		local inputsNet = GameBridge:GetNetwork("Inputs", true, 0.25)
-		local mc = getCtrl("Movement/MovementController")
-		if type(mc) ~= "table" or not mc.Bridge or type(mc.Bridge.Fire) ~= "function" then
-			return
-		end
-		rt.lastEvasiveAt = now
-		local backDir = resolveDirectionBack()
-		pcall(function()
-			if type(inputsNet) == "table" and type(inputsNet.Dash) == "table" and type(inputsNet.Dash.send) == "function" then
-				inputsNet.Dash.send()
-			end
-			mc.Bridge:Fire({
-				Type = "Dash",
-				State = "Ragdoll",
-				Direction = backDir,
-			})
-		end)
-	end
-
-	local function syncEvasiveConnections()
-		if cfg.AutoEvasive and not rt.destroyed then
-			local sc = getCtrl("State/StateController")
-			if type(sc) == "table" and sc.StateAddedSignal and type(sc.StateAddedSignal.Connect) == "function" and not rt.stateAddedConn then
-				local ragCode = resolveStateCode("Ragdoll", "rag")
-				pcall(function()
-					rt.stateAddedConn = sc.StateAddedSignal:Connect(function(stName)
-						if not rt.destroyed and cfg.AutoEvasive and stName == ragCode then
-							task.defer(function()
-								tryAutoEvasive(os.clock())
-							end)
-						end
-					end)
-				end)
-			end
-			if not rt.evasiveHbConn then
-				rt.evasiveHbConn = RunService.Heartbeat:Connect(function()
-					if rt.destroyed or not cfg.AutoEvasive then
-						return
-					end
-					local now = os.clock()
-					if (now - rt.lastLoopCheckAt) < 0.15 then
-						return
-					end
-					rt.lastLoopCheckAt = now
-					if not rt.stateAddedConn then
-						syncEvasiveConnections()
-					end
-					tryAutoEvasive(now)
-				end)
-			end
-		else
-			if rt.stateAddedConn then
-				if type(rt.stateAddedConn.Disconnect) == "function" then
-					pcall(function()
-						rt.stateAddedConn:Disconnect()
-					end)
-				elseif type(rt.stateAddedConn.Destroy) == "function" then
-					pcall(function()
-						rt.stateAddedConn:Destroy()
-					end)
-				end
-				rt.stateAddedConn = nil
-			end
-			if rt.evasiveHbConn then
-				rt.evasiveHbConn:Disconnect()
-				rt.evasiveHbConn = nil
-			end
-		end
-	end
-
-	local function syncAllHooks()
-		if rt.destroyed or GameBridge:IsUiBuildMode() then
-			return
-		end
-		local cc = getCtrl("Cooldown/CooldownController")
-		local sc = getCtrl("State/StateController")
-		local chCtrl = getCtrl("Character/CharacterController")
-		local fxMod = getEffectsModule()
-		local projCtrl = getCtrl("Projectile/ProjectileController")
-		local movPkt = GameBridge:GetNetwork("MovementPacket", false, 0.25)
-
-		local wantCooldown = cfg.FastCast or cfg.NoCDMobility
-		local wantState = cfg.FastCast
-		local wantMove = cfg.AntiSlowdown
-		local wantQte = cfg.AutoQTE
-
-		if type(cc) == "table" then
-			applyHook("Cooldown.Check", cc, "Check", function(origFn)
-				return function(selfObj, name, ...)
-					if not rt.destroyed and cfg.NoCDMobility and isMobilityCooldownKey(name) then
-						return false
-					end
-					if not rt.destroyed and cfg.FastCast and type(selfObj) == "table" and type(selfObj.ClientCooldowns) == "table" and type(name) == "string" and name ~= "CursedEnergy" then
-						local th = selfObj.ClientCooldowns[name]
-						if th ~= nil then
-							if type(th) == "thread" then
-								pcall(task.cancel, th)
-							end
-							selfObj.ClientCooldowns[name] = nil
-						end
-					end
-					return origFn(selfObj, name, ...)
-				end
-			end, wantCooldown)
-
-			applyHook("Cooldown.CheckCharges", cc, "CheckCharges", function(origFn)
-				return function(selfObj, name, count, ...)
-					if not rt.destroyed and cfg.NoCDMobility and isMobilityCooldownKey(name) then
-						return false, tostring(name) .. "1"
-					end
-					return origFn(selfObj, name, count, ...)
-				end
-			end, wantCooldown)
-
-			applyHook("Cooldown.AddClientCD", cc, "AddClientCD", function(origFn)
-				return function(selfObj, name, dur, ...)
-					if not rt.destroyed and name ~= "CursedEnergy" then
-						if cfg.NoCDMobility and isMobilityCooldownKey(name) then
-							return
-						end
-						if cfg.FastCast then
-							return
-						end
-					end
-					return origFn(selfObj, name, dur, ...)
-				end
-			end, wantCooldown)
-
-			applyHook("Cooldown.Add", cc, "Add", function(origFn)
-				return function(selfObj, name, endTime, ...)
-					if not rt.destroyed and cfg.NoCDMobility and isMobilityCooldownKey(name) then
-						return
-					end
-					return origFn(selfObj, name, endTime, ...)
-				end
-			end, cfg.NoCDMobility)
-		end
-
-		if type(movPkt) == "table" and type(movPkt.AirDashCD) == "table" then
-			applyHook("MovementPacket.AirDashCD.send", movPkt.AirDashCD, "send", function(origFn)
-				return function(...)
-					if not rt.destroyed and cfg.NoCDMobility then
-						return
-					end
-					return origFn(...)
-				end
-			end, cfg.NoCDMobility)
-		end
-
-		if type(sc) == "table" then
-			local castCode = resolveStateCode("Cast", "cst")
-			applyHook("State.AddClientState", sc, "AddClientState", function(origFn)
-				return function(selfObj, stateName, intensity, ...)
-					if not rt.destroyed and cfg.FastCast and (stateName == castCode or stateName == "cst") then
-						return
-					end
-					return origFn(selfObj, stateName, intensity, ...)
-				end
-			end, wantState)
-
-			applyHook("State.IsStateBlocked", sc, "IsStateBlocked", function(origFn)
-				return function(selfObj, stateName, ignoreState, ...)
-					if not rt.destroyed and cfg.FastCast and (stateName == castCode or stateName == "cst") and ignoreState == nil then
-						local hasServerCast = (type(selfObj) == "table" and type(selfObj.States) == "table" and selfObj.States[castCode] ~= nil)
-						if not hasServerCast then
-							return origFn(selfObj, stateName, castCode, ...)
-						end
-					end
-					return origFn(selfObj, stateName, ignoreState, ...)
-				end
-			end, wantState)
-		end
-
-		if type(chCtrl) == "table" then
-			local sprintCode = resolveStateCode("Sprint", "run")
-			local deadCode = resolveStateCode("Dead", "dead")
-			applyHook("Character.SetWalkspeed", chCtrl, "SetWalkspeed", function(origFn)
-				return function(selfObj, spd, ...)
-					if not rt.destroyed and cfg.AntiSlowdown then
-						local char = (type(selfObj) == "table" and selfObj.Character) or (LocalPlayer and LocalPlayer.Character)
-						local hum = (type(selfObj) == "table" and selfObj.Humanoid) or (char and char:FindFirstChildOfClass("Humanoid"))
-						local alive = not hum or hum.Health > 0
-						local deadState = false
-						if type(sc) == "table" and type(sc.GetState) == "function" then
-							local okD, dVal = pcall(sc.GetState, sc, deadCode)
-							if okD and dVal ~= nil then
-								deadState = true
-							end
-						end
-						if alive and not deadState and not isCutsceneOrAnchored(char) then
-							local sprinting = false
-							if type(sc) == "table" and type(sc.GetState) == "function" then
-								local okSp, spVal = pcall(sc.GetState, sc, sprintCode)
-								if okSp and spVal ~= nil then
-									sprinting = true
-								end
-							end
-							local floorSpd = sprinting and 21 or 16
-							local numSpd = tonumber(spd) or 0
-							if numSpd < floorSpd then
-								spd = floorSpd
-							end
-						end
-					end
-					return origFn(selfObj, spd, ...)
-				end
-			end, wantMove)
-
-			applyHook("Character.EnableJump", chCtrl, "EnableJump", function(origFn)
-				return function(selfObj, en, ...)
-					if not rt.destroyed and cfg.AntiSlowdown then
-						local char = (type(selfObj) == "table" and selfObj.Character) or (LocalPlayer and LocalPlayer.Character)
-						local hum = (type(selfObj) == "table" and selfObj.Humanoid) or (char and char:FindFirstChildOfClass("Humanoid"))
-						local alive = not hum or hum.Health > 0
-						local deadState = false
-						if type(sc) == "table" and type(sc.GetState) == "function" then
-							local okD, dVal = pcall(sc.GetState, sc, deadCode)
-							if okD and dVal ~= nil then
-								deadState = true
-							end
-						end
-						if alive and not deadState and not isCutsceneOrAnchored(char) then
-							ensureNoJumpFatigue(char)
-							return origFn(selfObj, true, ...)
-						end
-					end
-					return origFn(selfObj, en, ...)
-				end
-			end, wantMove)
-		end
-
-		if type(fxMod) == "table" then
-			applyHook("Effects.CastEffect", fxMod, "CastEffect", function(origFn)
-				return function(effectType, effectName, target, props, ...)
-					return handleCastEffectQte(origFn, effectType, effectName, target, props)
-				end
-			end, wantQte)
-		end
-
-		if type(projCtrl) == "table" then
-			applyHook("Projectile.RequestProjectile", projCtrl, "RequestProjectile", function(origFn)
-				return function(selfObj, projName, origin, dir, dmgSrc, clientData, ...)
-					if not rt.destroyed and cfg.AutoQTE and projName == "WorldSlashMahoraga" then
-						projName = "WorldSlashMahoragaPerfect"
-					end
-					return origFn(selfObj, projName, origin, dir, dmgSrc, clientData, ...)
-				end
-			end, wantQte)
-		end
-
-		local wantAim = (not rt.destroyed) and (cfg.AutoAim == true)
-		local rsShared = ReplicatedStorage:FindFirstChild("Shared")
-		local tuFolder = rsShared and rsShared:FindFirstChild("Utility")
-		local tuInst = tuFolder and tuFolder:FindFirstChild("TargetUtility")
-		local tuMod = (tuInst and tuInst:IsA("ModuleScript")) and (GameBridge:GetCachedModule(tuInst) or GameBridge:SafeRequireTimed(tuInst, 0.25)) or nil
-		local function getAim()
-			if rt.destroyed or not cfg.AutoAim or not aimTargetProvider then
-				return nil, nil
-			end
-			local ok, active, mdl, aimP = pcall(aimTargetProvider)
-			if ok and active == true and mdl and aimP and aimP.Parent then
-				return mdl, aimP
-			end
-			return nil, nil
-		end
-		local function getMyRootPos(): Vector3?
-			local ch = LocalPlayer and LocalPlayer.Character
-			local hrp = ch and (ch.PrimaryPart or ch:FindFirstChild("HumanoidRootPart"))
-			return (hrp and hrp:IsA("BasePart")) and hrp.Position or nil
-		end
-		if type(tuMod) == "table" then
-			applyHook("TargetUtility.GetMouseAimPoint", tuMod, "GetMouseAimPoint", function(origFn)
-				return function(...)
-					local _, aimP = getAim()
-					if aimP then
-						return aimP.Position
-					end
-					return origFn(...)
-				end
-			end, wantAim)
-			applyHook("TargetUtility.MousePos", tuMod, "MousePos", function(origFn)
-				return function(range, ...)
-					local _, aimP = getAim()
-					local myP = aimP and getMyRootPos() or nil
-					if aimP and myP then
-						local p = aimP.Position
-						local r = tonumber(range) or 999
-						local d = p - myP
-						return (d.Magnitude <= r) and p or (myP + d.Unit * r)
-					end
-					return origFn(range, ...)
-				end
-			end, wantAim)
-			applyHook("TargetUtility.GetGroundedMousePosition", tuMod, "GetGroundedMousePosition", function(origFn)
-				return function(range, originPos, ...)
-					local _, aimP = getAim()
-					local origin = originPos or (aimP and getMyRootPos() or nil)
-					if aimP and origin then
-						local r = tonumber(range) or 999
-						local tPos = aimP.Position
-						local flat = Vector3.new(tPos.X, origin.Y, tPos.Z)
-						if (flat - origin).Magnitude > r and (flat - origin).Magnitude > 0.001 then
-							flat = origin + (flat - origin).Unit * r
-						end
-						local mapFolder = Workspace:FindFirstChild("Map")
-						if mapFolder then
-							local rp = RaycastParams.new()
-							rp.FilterType = Enum.RaycastFilterType.Include
-							rp.FilterDescendantsInstances = { mapFolder }
-							rp.RespectCanCollide = true
-							local clampedY = math.clamp(tPos.Y, origin.Y - r, origin.Y + r)
-							local hit = Workspace:Raycast(Vector3.new(flat.X, clampedY + 2, flat.Z), Vector3.new(0, -r * 2, 0), rp)
-							if hit then
-								return hit.Position
-							end
-						end
-						return flat
-					end
-					return origFn(range, originPos, ...)
-				end
-			end, wantAim)
-			applyHook("TargetUtility.GetOmniDirectionalMousePosition", tuMod, "GetOmniDirectionalMousePosition", function(origFn)
-				return function(range, originPos, ...)
-					local _, aimP = getAim()
-					local origin = originPos or (aimP and getMyRootPos() or nil)
-					if aimP and origin then
-						local p = aimP.Position
-						local r = tonumber(range) or 999
-						local d = p - origin
-						return (d.Magnitude <= r) and p or (origin + d.Unit * r)
-					end
-					return origFn(range, originPos, ...)
-				end
-			end, wantAim)
-			applyHook("TargetUtility.GetTargetInMouseDirection", tuMod, "GetTargetInMouseDirection", function(origFn)
-				return function(range, width, height, ...)
-					local mdl, aimP = getAim()
-					local myP = (mdl and aimP) and getMyRootPos() or nil
-					if mdl and aimP and myP then
-						if (aimP.Position - myP).Magnitude <= ((tonumber(range) or 999) + 12) then
-							return mdl
-						end
-					end
-					return origFn(range, width, height, ...)
-				end
-			end, wantAim)
-			applyHook("TargetUtility.GetMouseDirection", tuMod, "GetMouseDirection", function(origFn)
-				return function(plr, ...)
-					local _, aimP = getAim()
-					if aimP and plr and plr.Character then
-						local hrp = plr.Character:FindFirstChild("HumanoidRootPart") or plr.Character.PrimaryPart
-						if hrp and hrp:IsA("BasePart") then
-							local d = aimP.Position - hrp.Position
-							if d.Magnitude > 0.01 then
-								return d.Unit
-							end
-						end
-					end
-					return origFn(plr, ...)
-				end
-			end, wantAim)
-		end
-
-		local rsClient = ReplicatedStorage:FindFirstChild("Client")
-		local clFeat = rsClient and rsClient:FindFirstChild("Features")
-		local abFeat = clFeat and clFeat:FindFirstChild("Ability")
-		local abList = abFeat and abFeat:FindFirstChild("Abilities")
-		local fbFolder = abList and abList:FindFirstChild("FingerBearer")
-		local sfAimInst = fbFolder and fbFolder:FindFirstChild("SwallowedFingerAim")
-		local sfAimMod = (sfAimInst and sfAimInst:IsA("ModuleScript")) and (GameBridge:GetCachedModule(sfAimInst) or GameBridge:SafeRequireTimed(sfAimInst, 0.25)) or nil
-		if type(sfAimMod) == "table" then
-			applyHook("SwallowedFingerAim.Look", sfAimMod, "Look", function(origFn)
-				return function(rootPart, ...)
-					local _, aimP = getAim()
-					if aimP and typeof(rootPart) == "Instance" and rootPart:IsA("BasePart") then
-						local d = aimP.Position - rootPart.Position
-						local flat = Vector3.new(d.X, 0, d.Z)
-						if flat.Magnitude > 0.25 then
-							return flat.Unit
-						end
-					end
-					return origFn(rootPart, ...)
-				end
-			end, wantAim)
-		end
-
-		if wantCooldown then
-			purgeActiveClientCooldowns()
-		end
-		if wantMove then
-			local char = LocalPlayer and LocalPlayer.Character
-			if char then
-				ensureNoJumpFatigue(char)
-			end
-		else
-			restoreAllJumpFatigue()
-		end
-		if not wantQte then
-			cancelAllQteTasks()
-		end
-		syncEvasiveConnections()
-		rt.inited = true
-	end
-
-	local function restoreAllHooks()
-		for slotKey, rec in pairs(originals) do
-			if type(rec.tbl) == "table" and not isFrozenTable(rec.tbl) then
-				if rec.tbl[rec.field] ~= rec.fn then
-					pcall(function()
-						rec.tbl[rec.field] = rec.fn
-					end)
-				end
-			end
-			installed[slotKey] = false
-		end
-		restoreAllJumpFatigue()
-		cancelAllQteTasks()
-	end
-
-	local function bindCharListener()
-		if LocalPlayer and not rt.charConn and not rt.destroyed then
-			rt.charConn = LocalPlayer.CharacterAdded:Connect(function(char)
-				if rt.destroyed then
-					return
-				end
-				if cfg.AntiSlowdown then
-					task.defer(function()
-						if not rt.destroyed and cfg.AntiSlowdown and char then
-							ensureNoJumpFatigue(char)
-						end
-					end)
-				end
-			end)
-		end
-	end
-
-	function Assist:Init()
-		if rt.destroyed or GameBridge:IsUiBuildMode() then
-			return
-		end
-		bindCharListener()
-		syncAllHooks()
-	end
-
-	function Assist:EnsureHooks()
-		self:Init()
-	end
-
-	function Assist:RestoreAllHooks()
-		restoreAllHooks()
-	end
-
-	function Assist:SetFastCast(b: boolean)
-		cfg.FastCast = (b == true)
-		if not rt.destroyed then
-			bindCharListener()
-			syncAllHooks()
-		end
-	end
-
-	function Assist:SetNoCDMobility(b: boolean)
-		cfg.NoCDMobility = (b == true)
-		if not rt.destroyed then
-			bindCharListener()
-			syncAllHooks()
-		end
-	end
-
-	function Assist:SetAntiSlowdown(b: boolean)
-		cfg.AntiSlowdown = (b == true)
-		if not rt.destroyed then
-			bindCharListener()
-			syncAllHooks()
-			if not cfg.AntiSlowdown then
-				local chCtrl = getCtrl("Character/CharacterController")
-				local _, _, hum = GameBridge:GetCharacterParts()
-				if hum and hum.Health > 0 and type(chCtrl) == "table" then
-					if type(chCtrl.BaseJumpHeight) == "number" then
-						pcall(function()
-							hum.JumpHeight = chCtrl.BaseJumpHeight
-						end)
-					end
-					if type(chCtrl.EnableJump) == "function" then
-						pcall(chCtrl.EnableJump, chCtrl, true)
-					end
-				end
-			end
-		end
-	end
-
-	function Assist:SetAutoEvasive(b: boolean)
-		cfg.AutoEvasive = (b == true)
-		if not rt.destroyed then
-			bindCharListener()
-			syncAllHooks()
-			if cfg.AutoEvasive then
-				tryAutoEvasive(os.clock())
-			end
-		end
-	end
-
-	local bossVis = (function()
-		local visEnabled = false
-		local visDestroyed = false
-		local savedHideProps: { [Instance]: { kind: string, LTM: number?, CanCollide: boolean?, Transparency: number?, Enabled: boolean? } } = {}
-		local trackedBosses: { [Model]: boolean } = {}
-		local modelSaved: { [Model]: { [Instance]: boolean } } = {}
-		local modelConns: { [Model]: { RBXScriptConnection } } = {}
-		local hideConns: { RBXScriptConnection } = {}
-
-		local BV = {}
-
-		local function isBossModel(m: Instance): boolean
-			if not m or not m:IsA("Model") then
-				return false
-			end
-			if LocalPlayer and m == LocalPlayer.Character then
-				return false
-			end
-			if Players:GetPlayerFromCharacter(m) ~= nil then
-				return false
-			end
-			if m:GetAttribute("NPCBossTitle") ~= nil
-				or m:GetAttribute("NPCBossBars") ~= nil
-				or m:GetAttribute("NPCBossGroupBars") ~= nil
-				or m:GetAttribute("WeeklyGojoInfinity") ~= nil
-			then
-				return true
-			end
-			local lowName = string.lower(m.Name)
-			if string.find(lowName, "weekly", 1, true) ~= nil
-				or string.find(lowName, "gojo", 1, true) ~= nil
-				or string.find(lowName, "sukuna", 1, true) ~= nil
-				or string.find(lowName, "dabura", 1, true) ~= nil
-				or string.find(lowName, "eso", 1, true) ~= nil
-				or string.find(lowName, "kechizu", 1, true) ~= nil
-				or string.find(lowName, "fingerbearer", 1, true) ~= nil
-			then
-				return true
-			end
-			local hum = m:FindFirstChildOfClass("Humanoid")
-			if hum and hum.MaxHealth >= 1200 then
-				return true
-			end
-			return false
-		end
-
-		local function restoreSavedInstance(inst: Instance, rec: any)
-			if not inst or not rec then
-				return
-			end
-			pcall(function()
-				if not inst.Parent then
-					return
-				end
-				if rec.kind == "BasePart" and inst:IsA("BasePart") then
-					if rec.LTM ~= nil then
-						inst.LocalTransparencyModifier = rec.LTM
-					end
-					if rec.CanCollide ~= nil then
-						inst.CanCollide = rec.CanCollide
-					end
-				elseif rec.kind == "Decal" and (inst:IsA("Decal") or inst:IsA("Texture")) then
-					if rec.Transparency ~= nil then
-						inst.Transparency = rec.Transparency
-					end
-				elseif rec.kind == "Enabled" then
-					if rec.Enabled ~= nil then
-						(inst :: any).Enabled = rec.Enabled
-					end
-				end
-			end)
-		end
-
-		local function untrackBossModel(m: Model)
-			local mConns = modelConns[m]
-			modelConns[m] = nil
-			if mConns then
-				for _, conn in ipairs(mConns) do
-					pcall(function()
-						conn:Disconnect()
-					end)
-				end
-			end
-			local instSet = modelSaved[m]
-			modelSaved[m] = nil
-			trackedBosses[m] = nil
-			if instSet then
-				for inst in pairs(instSet) do
-					local rec = savedHideProps[inst]
-					savedHideProps[inst] = nil
-					if rec then
-						restoreSavedInstance(inst, rec)
-					end
-				end
-			end
-		end
-
-		local function hideBossDescendant(m: Model, inst: Instance)
-			if not visEnabled or visDestroyed or not m.Parent or not inst or not inst.Parent then
-				return
-			end
-			local mSet = modelSaved[m]
-			local mConns = modelConns[m]
-			if not mSet or not mConns then
-				return
-			end
-			if inst:IsA("BasePart") then
-				if savedHideProps[inst] == nil then
-					savedHideProps[inst] = {
-						kind = "BasePart",
-						LTM = inst.LocalTransparencyModifier,
-						CanCollide = inst.CanCollide,
-					}
-				end
-				mSet[inst] = true
-				pcall(function()
-					inst.LocalTransparencyModifier = 1
-					inst.CanCollide = false
-				end)
-				table.insert(mConns, inst:GetPropertyChangedSignal("LocalTransparencyModifier"):Connect(function()
-					if visEnabled and not visDestroyed and inst.Parent and inst.LocalTransparencyModifier ~= 1 then
-						inst.LocalTransparencyModifier = 1
-					end
-				end))
-				table.insert(mConns, inst:GetPropertyChangedSignal("CanCollide"):Connect(function()
-					if visEnabled and not visDestroyed and inst.Parent and inst.CanCollide ~= false then
-						inst.CanCollide = false
-					end
-				end))
-			elseif inst:IsA("Decal") or inst:IsA("Texture") then
-				if savedHideProps[inst] == nil then
-					savedHideProps[inst] = {
-						kind = "Decal",
-						Transparency = inst.Transparency,
-					}
-				end
-				mSet[inst] = true
-				pcall(function()
-					inst.Transparency = 1
-				end)
-				table.insert(mConns, inst:GetPropertyChangedSignal("Transparency"):Connect(function()
-					if visEnabled and not visDestroyed and inst.Parent and inst.Transparency ~= 1 then
-						inst.Transparency = 1
-					end
-				end))
-			elseif inst:IsA("ParticleEmitter")
-				or inst:IsA("Beam")
-				or inst:IsA("Trail")
-				or inst:IsA("Highlight")
-				or inst:IsA("BillboardGui")
-				or inst:IsA("SurfaceGui")
-				or inst:IsA("Light")
-			then
-				if savedHideProps[inst] == nil then
-					savedHideProps[inst] = {
-						kind = "Enabled",
-						Enabled = (inst :: any).Enabled,
-					}
-				end
-				mSet[inst] = true
-				pcall(function()
-					(inst :: any).Enabled = false
-				end)
-				table.insert(mConns, inst:GetPropertyChangedSignal("Enabled"):Connect(function()
-					if visEnabled and not visDestroyed and inst.Parent and (inst :: any).Enabled ~= false then
-						(inst :: any).Enabled = false
-					end
-				end))
-			end
-		end
-
-		local function tryTrackBossModel(inst: Instance)
-			if not visEnabled or visDestroyed or not isBossModel(inst) then
-				return
-			end
-			local m = inst :: Model
-			if trackedBosses[m] then
-				return
-			end
-			local living = Workspace:FindFirstChild("Living")
-			if not living or m.Parent ~= living then
-				return
-			end
-			trackedBosses[m] = true
-			modelSaved[m] = {}
-			modelConns[m] = {}
-			for _, desc in ipairs(m:GetDescendants()) do
-				hideBossDescendant(m, desc)
-			end
-			table.insert(modelConns[m], m.DescendantAdded:Connect(function(desc)
-				if visEnabled and not visDestroyed then
-					hideBossDescendant(m, desc)
-				end
-			end))
-			table.insert(modelConns[m], m.AncestryChanged:Connect(function(_, newParent)
-				local curLiving = Workspace:FindFirstChild("Living")
-				if not newParent or newParent ~= curLiving or not m:IsDescendantOf(Workspace) then
-					untrackBossModel(m)
-				end
-			end))
-		end
-
-		local function bindLivingWatcher(living: Instance)
-			for _, ch in ipairs(living:GetChildren()) do
-				tryTrackBossModel(ch)
-			end
-			table.insert(hideConns, living.ChildAdded:Connect(function(ch)
-				if not visEnabled or visDestroyed then
-					return
-				end
-				tryTrackBossModel(ch)
-				if ch:IsA("Model") and not trackedBosses[ch] then
-					task.delay(0.25, function()
-						if visEnabled and not visDestroyed and ch.Parent == living then
-							tryTrackBossModel(ch)
-						end
-					end)
-				end
-			end))
-		end
-
-		local function clearGlobalConns()
-			for _, conn in ipairs(hideConns) do
-				pcall(function()
-					conn:Disconnect()
-				end)
-			end
-			table.clear(hideConns)
-		end
-
-		function BV:SetEnabled(on: boolean)
-			local nextOn = (on == true) and (not visDestroyed)
-			if visEnabled == nextOn and nextOn == false then
-				return
-			end
-			visEnabled = nextOn
-			clearGlobalConns()
-			if visEnabled then
-				local living = Workspace:FindFirstChild("Living")
-				if living then
-					bindLivingWatcher(living)
-				end
-				table.insert(hideConns, Workspace.ChildAdded:Connect(function(ch)
-					if visEnabled and not visDestroyed and ch.Name == "Living" then
-						bindLivingWatcher(ch)
-					end
-				end))
-			else
-				local toRestore: { Model } = {}
-				for m in pairs(trackedBosses) do
-					table.insert(toRestore, m)
-				end
-				for _, m in ipairs(toRestore) do
-					untrackBossModel(m)
-				end
-				for inst, rec in pairs(savedHideProps) do
-					savedHideProps[inst] = nil
-					restoreSavedInstance(inst, rec)
-				end
-			end
-		end
-
-		function BV:IsEnabled(): boolean
-			return visEnabled
-		end
-
-		function BV:GetStatus(): { [string]: any }
-			local trackedCount = 0
-			for _ in pairs(trackedBosses) do
-				trackedCount += 1
-			end
-			return {
-				enabled = visEnabled,
-				trackedCount = trackedCount,
-				globalConns = #hideConns,
-			}
-		end
-
-		function BV:Destroy()
-			visDestroyed = true
-			self:SetEnabled(false)
-		end
-
-		return BV
-	end)()
-
-	function Assist:SetAutoQTE(b: boolean)
-		cfg.AutoQTE = (b == true)
-		if not rt.destroyed then
-			bindCharListener()
-			syncAllHooks()
-		end
-	end
-
-	function Assist:SetAimTargetProvider(fn: (() -> (boolean, Model?, BasePart?))?)
-		aimTargetProvider = fn
-	end
-
-	function Assist:SetAutoAimEnabled(b: boolean)
-		cfg.AutoAim = (b == true)
-		if not rt.destroyed then
-			syncAllHooks()
-		end
-	end
-
-	function Assist:SetHideBossVisuals(b: boolean)
-		if rt.destroyed then
-			bossVis:SetEnabled(false)
-			return
-		end
-		bossVis:SetEnabled(b == true)
-	end
-
-	function Assist:GetConfig(): { [string]: boolean }
-		return {
-			FastCast = cfg.FastCast,
-			NoCDMobility = cfg.NoCDMobility,
-			AntiSlowdown = cfg.AntiSlowdown,
-			AutoEvasive = cfg.AutoEvasive,
-			AutoQTE = cfg.AutoQTE,
-			HideBossVisuals = bossVis:IsEnabled(),
-		}
-	end
-
-	function Assist:GetHookStatus(): { [string]: any }
-		local instCopy: { [string]: boolean } = {}
-		for k, v in pairs(installed) do
-			instCopy[k] = v
-		end
-		local origCopy: { [string]: boolean } = {}
-		for k in pairs(originals) do
-			origCopy[k] = true
-		end
-		return {
-			inited = rt.inited,
-			destroyed = rt.destroyed,
-			installed = instCopy,
-			originals = origCopy,
-			cfg = self:GetConfig(),
-			bossVis = bossVis:GetStatus(),
-		}
-	end
-
-	function Assist:GetSummaryText(): string
-		local active: { string } = {}
-		if cfg.FastCast then table.insert(active, "FastCast") end
-		if cfg.NoCDMobility then table.insert(active, "NoCDMob") end
-		if cfg.AntiSlowdown then table.insert(active, "AntiSlow") end
-		if cfg.AutoEvasive then table.insert(active, "AutoEvasive") end
-		if cfg.AutoQTE then table.insert(active, "AutoQTE") end
-		if bossVis:IsEnabled() then table.insert(active, "HideBoss") end
-		if #active == 0 then
-			return "None"
-		end
-		return table.concat(active, ", ")
-	end
-
-	Assist._bossVis = bossVis
-
-	Assist._hooks = {
-		originals = originals,
-		wrappers = wrappers,
-		installed = installed,
-		origJumpFatigue = origJumpFatigue,
-	}
-
-	function Assist:Destroy()
-		rt.destroyed = true
-		cfg.FastCast = false
-		cfg.NoCDMobility = false
-		cfg.AntiSlowdown = false
-		cfg.AutoEvasive = false
-		cfg.AutoQTE = false
-		cfg.AutoAim = false
-		aimTargetProvider = nil
-		bossVis:Destroy()
-		syncEvasiveConnections()
-		if rt.charConn then
-			rt.charConn:Disconnect()
-			rt.charConn = nil
-		end
-		restoreAllHooks()
-	end
-
-	return Assist
-end)()
-
-CombatAssist:SetAimTargetProvider(function()
-	return PVECombat:GetAutoAimTarget()
-end)
-PVECombat:SetAutoFarmChangedCallback(function(on: boolean)
-	CombatAssist:SetAutoAimEnabled(on)
-end)
-
 -- === MAIN CONTROLLER (ZeroSnowPVE) ===
 
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local okVu, VirtualUser = pcall(function()
 	return game:GetService("VirtualUser")
@@ -10410,21 +10304,84 @@ local COLOR_ERR = Color3.fromRGB(248, 113, 113)
 local COLOR_INFO = Color3.fromRGB(56, 189, 248)
 local COLOR_PURPLE = Color3.fromRGB(192, 132, 252)
 
+local function resolveExecFsFn(name: string): any
+	local okGenv, genv = pcall(function()
+		return getgenv and getgenv()
+	end)
+	if okGenv and type(genv) == "table" and type(genv[name]) == "function" then
+		return genv[name]
+	end
+	local raw = rawget(_G, name)
+	if type(raw) == "function" then
+		return raw
+	end
+	local okFenv, fenv = pcall(function()
+		return getfenv and getfenv(0)
+	end)
+	if okFenv and type(fenv) == "table" and type(fenv[name]) == "function" then
+		return fenv[name]
+	end
+	return nil
+end
 
-local STATE_CACHE_KEY = "__ZeroSnowPVE_StateCache"
+local execMakeFolder = resolveExecFsFn("makefolder")
+local execIsFolder = resolveExecFsFn("isfolder")
+local execDelFolder = resolveExecFsFn("delfolder")
+local execWriteFile = resolveExecFsFn("writefile")
+local execReadFile = resolveExecFsFn("readfile")
+local execIsFile = resolveExecFsFn("isfile")
+local execDelFile = resolveExecFsFn("delfile")
+
+local hasExecFs = (type(execMakeFolder) == "function")
+	and (type(execIsFolder) == "function")
+	and (type(execWriteFile) == "function")
+
+local function isfolder(path: string): boolean
+	if type(execIsFolder) ~= "function" then
+		return false
+	end
+	local ok, res = pcall(execIsFolder, path)
+	return ok and (res == true)
+end
+
+local function makefolder(path: string)
+	if type(execMakeFolder) == "function" then
+		pcall(execMakeFolder, path)
+	end
+end
+
+local function isfile(path: string): boolean
+	if type(execIsFile) ~= "function" then
+		return false
+	end
+	local ok, res = pcall(execIsFile, path)
+	return ok and (res == true)
+end
+
+local function readfile(path: string): string?
+	if type(execReadFile) ~= "function" then
+		return nil
+	end
+	local ok, res = pcall(execReadFile, path)
+	return (ok and type(res) == "string") and res or nil
+end
+
+local function writefile(path: string, content: string)
+	if type(execWriteFile) == "function" then
+		pcall(execWriteFile, path, content)
+	end
+end
+
+local function delfile(path: string)
+	if type(execDelFile) == "function" then
+		pcall(execDelFile, path)
+	end
+end
 
 local function getDefaultFeatureStates()
 	return {
 		AutoFarm = false,
 		AutoAwaken = false,
-		CCLockMode = false,
-		PhaseBlinkMode = false,
-		HideBossVisuals = false,
-		FastCast = false,
-		NoCDMobility = false,
-		AntiSlowdown = false,
-		AutoEvasive = false,
-		AutoQTE = false,
 		AutoReplay = false,
 		AutoPickAugment = false,
 		AutoIntroSkip = false,
@@ -10433,32 +10390,21 @@ local function getDefaultFeatureStates()
 	}
 end
 
--- Persist toggles in RAM across same-session re-executes without touching workspace files
-local function loadCachedFeatureStates()
-	local okEnv, genv = pcall(function()
-		return getgenv and getgenv()
-	end)
-	local cached = (okEnv and type(genv) == "table" and genv[STATE_CACHE_KEY]) or rawget(_G, STATE_CACHE_KEY)
-	local defaults = getDefaultFeatureStates()
-	local state = if type(cached) == "table" then cached else {}
+local featureStates = getDefaultFeatureStates()
 
-	for k, defaultVal in pairs(defaults) do
-		if type(state[k]) ~= type(defaultVal) then
-			state[k] = defaultVal
-		end
-	end
-
-	if okEnv and type(genv) == "table" then
-		genv[STATE_CACHE_KEY] = state
-	end
-	rawset(_G, STATE_CACHE_KEY, state)
-	return state
-end
-
-local featureStates = loadCachedFeatureStates()
-
+local TOGGLE_FEATURE_ORDER = {
+	"AutoFarm",
+	"AutoAwaken",
+	"AutoReplay",
+	"AutoPickAugment",
+	"AutoIntroSkip",
+	"AutoRevive",
+	"AntiAFK",
+}
 
 local _isResetting = false
+local workspaceFolderInitialized = false
+local mirrorRestoreCount = 0
 local monitorActive = true
 
 local uiControls: { [string]: any } = {}
@@ -10468,15 +10414,6 @@ local runStatusPara: any
 local function applyFeatureStatesToModules()
 	PVECombat:SetAutoFarm(featureStates.AutoFarm)
 	PVECombat:SetAutoAwaken(featureStates.AutoAwaken)
-	PVECombat:SetCCLockMode(featureStates.CCLockMode)
-	PVECombat:SetPhaseBlinkMode(featureStates.PhaseBlinkMode)
-
-	CombatAssist:SetFastCast(featureStates.FastCast)
-	CombatAssist:SetNoCDMobility(featureStates.NoCDMobility)
-	CombatAssist:SetAntiSlowdown(featureStates.AntiSlowdown)
-	CombatAssist:SetAutoEvasive(featureStates.AutoEvasive)
-	CombatAssist:SetAutoQTE(featureStates.AutoQTE)
-	CombatAssist:SetHideBossVisuals(featureStates.HideBossVisuals)
 
 	PVERun:SetAutoReplay(featureStates.AutoReplay)
 	PVERun:SetAutoPickAugment(featureStates.AutoPickAugment)
@@ -10484,6 +10421,31 @@ local function applyFeatureStatesToModules()
 	PVERun:SetAutoRevive(featureStates.AutoRevive)
 end
 
+local function loadPersistedFeatures()
+	if not hasExecFs or not isfolder("ZeroSnowPVE") or not isfile("ZeroSnowPVE/ActiveFeatures.json") then
+		return
+	end
+	local raw = readfile("ZeroSnowPVE/ActiveFeatures.json")
+	if not raw or raw == "" then
+		return
+	end
+	local okDec, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okDec or type(decoded) ~= "table" or type(decoded.Features) ~= "table" then
+		return
+	end
+	local saved = decoded.Features
+	local defaults = getDefaultFeatureStates()
+	for k, defVal in pairs(defaults) do
+		local v = saved[k]
+		if type(defVal) == "boolean" and type(v) == "boolean" then
+			featureStates[k] = v
+		end
+	end
+end
+
+loadPersistedFeatures()
 
 local idledConn: RBXScriptConnection? = nil
 if Players.LocalPlayer and VirtualUser then
@@ -10516,6 +10478,116 @@ end
 PVECombat:SetNotifyCallback(notify)
 PVERun:SetNotifyCallback(notify)
 
+local function syncInGameWorkspaceMirror(activeCount: number)
+	pcall(function()
+		local mirror = workspace:FindFirstChild("ZeroSnowPVE_Workspace")
+		if not mirror then
+			mirror = Instance.new("Folder")
+			mirror.Name = "ZeroSnowPVE_Workspace"
+			mirror.Parent = workspace
+		end
+		mirror:SetAttribute("Hub", "ZeroSnowPVE")
+		mirror:SetAttribute("ActiveCount", activeCount)
+
+		local enabledSub = mirror:FindFirstChild("EnabledFeatures")
+		if not enabledSub then
+			enabledSub = Instance.new("Folder")
+			enabledSub.Name = "EnabledFeatures"
+			enabledSub.Parent = mirror
+		end
+
+		for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
+			local isOn = featureStates[featName] == true
+			mirror:SetAttribute(featName, isOn)
+			local tagName = featName .. ".ON"
+			local existing = enabledSub:FindFirstChild(tagName)
+			if isOn then
+				if not existing then
+					local sv = Instance.new("StringValue")
+					sv.Name = tagName
+					sv.Value = "ENABLED"
+					sv.Parent = enabledSub
+				end
+			elseif existing then
+				existing:Destroy()
+			end
+		end
+	end)
+end
+
+local function syncWorkspaceFolderState()
+	local activeCount = 0
+	for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
+		if featureStates[featName] == true then
+			activeCount += 1
+		end
+	end
+
+	syncInGameWorkspaceMirror(activeCount)
+
+	if not hasExecFs then
+		return
+	end
+
+	if not isfolder("ZeroSnowPVE") then
+		makefolder("ZeroSnowPVE")
+	end
+	if not isfolder("ZeroSnowPVE/assets") then
+		makefolder("ZeroSnowPVE/assets")
+	end
+	if not isfolder("ZeroSnowPVE/EnabledFeatures") then
+		makefolder("ZeroSnowPVE/EnabledFeatures")
+	end
+
+	for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
+		local flagFile = "ZeroSnowPVE/EnabledFeatures/" .. featName .. ".ON.txt"
+		if featureStates[featName] == true then
+			writefile(flagFile, string.format("Hub: ZeroSnowPVE\nFeature: %s\nStatus: ON\n", featName))
+		elseif isfile(flagFile) then
+			delfile(flagFile)
+		end
+	end
+
+	local payload = {
+		Hub = "ZeroSnowPVE",
+		Scope = "In-Run PVE Automation",
+		UpdatedUnix = os.time(),
+		Features = featureStates,
+	}
+	local okJson, encoded = pcall(function()
+		return HttpService:JSONEncode(payload)
+	end)
+	if okJson and type(encoded) == "string" then
+		writefile("ZeroSnowPVE/ActiveFeatures.json", encoded)
+	end
+
+	local readmeLines = {
+		"============================================================",
+		"           ZEROSNOWPVE - STANDALONE PVE WORKSPACE           ",
+		"============================================================",
+		"Delete the ZeroSnowPVE folder to reset all features.",
+		string.format("Active Features Count : %d", activeCount),
+		"------------------------------------------------------------",
+	}
+	for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
+		table.insert(readmeLines, string.format("[%-3s] %s", featureStates[featName] and "ON" or "OFF", featName))
+	end
+	table.insert(readmeLines, "============================================================")
+	writefile("ZeroSnowPVE/README_STATUS.txt", table.concat(readmeLines, "\n") .. "\n")
+end
+
+local function initWorkspaceFolder()
+	if hasExecFs then
+		makefolder("ZeroSnowPVE")
+		makefolder("ZeroSnowPVE/assets")
+		makefolder("ZeroSnowPVE/EnabledFeatures")
+		ZeroSnowUI:EnsureIconAsset(true)
+		workspaceFolderInitialized = true
+	end
+	syncWorkspaceFolderState()
+end
+
+pcall(initWorkspaceFolder)
 
 local function buildTabSafe(Tab: any, tabName: string, builder: (any) -> ())
 	local okTab, errTab = xpcall(function()
@@ -10570,6 +10642,7 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 			if _isResetting then return end
 			featureStates.AutoFarm = (on == true)
 			PVECombat:SetAutoFarm(on)
+			syncWorkspaceFolderState()
 			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
 			notify("Auto Farm", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
 		end,
@@ -10583,113 +10656,8 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 			if _isResetting then return end
 			featureStates.AutoAwaken = (on == true)
 			PVECombat:SetAutoAwaken(on)
+			syncWorkspaceFolderState()
 			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-		end,
-	})
-
-	uiControls.CCLockMode = Tab:CreateToggle({
-		Name = "Boss/Mob CC Lock & Interrupts",
-		Description = "Prioritizes Freeze/TrueStun/HardStun/Grab chains, break-window bursts & Agito/Warden",
-		CurrentValue = featureStates.CCLockMode,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.CCLockMode = (on == true)
-			PVECombat:SetCCLockMode(on)
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-			notify("CC Lock Mode", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
-		end,
-	})
-
-	uiControls.PhaseBlinkMode = Tab:CreateToggle({
-		Name = "Boss Whiff Dodge (Hit & Fade)",
-		Description = "Pulses behind & slightly above boss between CDs (<32y safe from Blitz) to bait whiffs",
-		CurrentValue = featureStates.PhaseBlinkMode,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.PhaseBlinkMode = (on == true)
-			PVECombat:SetPhaseBlinkMode(on)
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-			notify("Phase Blink", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
-		end,
-	})
-
-	uiControls.HideBossVisuals = Tab:CreateToggle({
-		Name = "Invisible Boss (Local Hide & Noclip)",
-		Description = "Hides Boss visuals & collision locally while keeping Hurtboxes & Effects telegraphs active",
-		CurrentValue = featureStates.HideBossVisuals,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.HideBossVisuals = (on == true)
-			CombatAssist:SetHideBossVisuals(on)
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-			notify("Invisible Boss", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
-		end,
-	})
-
-	Tab:CreateSection("Combat Assists (Client)")
-
-	uiControls.FastCast = Tab:CreateToggle({
-		Name = "Fast Cast / No Client CD",
-		Description = "Clears client Cast lock & non-CE client CDs without touching server Cooldowns",
-		CurrentValue = featureStates.FastCast,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.FastCast = (on == true)
-			CombatAssist:SetFastCast(on)
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-			notify("Fast Cast", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
-		end,
-	})
-
-	uiControls.NoCDMobility = Tab:CreateToggle({
-		Name = "No-CD Dash / AirDash / Slide",
-		Description = "Removes client Dash, AirDash, Geppo, DoubleJump, Slide & Dabura LightSpeed CDs",
-		CurrentValue = featureStates.NoCDMobility,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.NoCDMobility = (on == true)
-			CombatAssist:SetNoCDMobility(on)
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-			notify("No-CD Mobility", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
-		end,
-	})
-
-	uiControls.AntiSlowdown = Tab:CreateToggle({
-		Name = "Anti-Slowdown & No Jump Fatigue",
-		Description = "Prevents Attack/Block/Slow/Stun speed drops & keeps Jump + NoJumpFatigue active",
-		CurrentValue = featureStates.AntiSlowdown,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AntiSlowdown = (on == true)
-			CombatAssist:SetAntiSlowdown(on)
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-			notify("Anti-Slowdown", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
-		end,
-	})
-
-	uiControls.AutoEvasive = Tab:CreateToggle({
-		Name = "Auto Ragdoll Cancel (Evasive)",
-		Description = "Automatically fires back-evasive on Ragdoll when RagdollCancel/RCB is off CD",
-		CurrentValue = featureStates.AutoEvasive,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AutoEvasive = (on == true)
-			CombatAssist:SetAutoEvasive(on)
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-			notify("Auto Evasive", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
-		end,
-	})
-
-	uiControls.AutoQTE = Tab:CreateToggle({
-		Name = "Auto Perfect QTE & Takaba Trivia",
-		Description = "Auto-completes timed QTEs, Mahoraga WCS/Divine QTE, Tug/Clash mashes & Takaba Trivia",
-		CurrentValue = featureStates.AutoQTE,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AutoQTE = (on == true)
-			CombatAssist:SetAutoQTE(on)
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-			notify("Auto QTE", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
 		end,
 	})
 end)
@@ -10715,6 +10683,7 @@ buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 			if _isResetting then return end
 			featureStates.AutoReplay = (on == true)
 			PVERun:SetAutoReplay(on)
+			syncWorkspaceFolderState()
 			runStatusPara:Set({ Content = PVERun:GetStatusText() })
 		end,
 	})
@@ -10727,6 +10696,7 @@ buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 			if _isResetting then return end
 			featureStates.AutoPickAugment = (on == true)
 			PVERun:SetAutoPickAugment(on)
+			syncWorkspaceFolderState()
 			runStatusPara:Set({ Content = PVERun:GetStatusText() })
 		end,
 	})
@@ -10740,6 +10710,7 @@ buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 			if _isResetting then return end
 			featureStates.AutoIntroSkip = (on == true)
 			PVERun:SetAutoIntroSkip(on)
+			syncWorkspaceFolderState()
 			runStatusPara:Set({ Content = PVERun:GetStatusText() })
 		end,
 	})
@@ -10751,6 +10722,7 @@ buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 			if _isResetting then return end
 			featureStates.AutoRevive = (on == true)
 			PVERun:SetAutoRevive(on)
+			syncWorkspaceFolderState()
 			runStatusPara:Set({ Content = PVERun:GetStatusText() })
 		end,
 	})
@@ -10783,14 +10755,6 @@ local function resetAllFeaturesToDefault(reason: string?)
 	local resetBoolMap = {
 		AutoFarm = false,
 		AutoAwaken = false,
-		CCLockMode = false,
-		PhaseBlinkMode = false,
-		HideBossVisuals = false,
-		FastCast = false,
-		NoCDMobility = false,
-		AntiSlowdown = false,
-		AutoEvasive = false,
-		AutoQTE = false,
 		AutoReplay = false,
 		AutoPickAugment = false,
 		AutoIntroSkip = false,
@@ -10803,6 +10767,7 @@ local function resetAllFeaturesToDefault(reason: string?)
 		end
 	end
 
+	pcall(initWorkspaceFolder)
 	refreshActiveTabStatus(Window:GetActiveTabName())
 
 	_isResetting = false
@@ -10812,13 +10777,6 @@ end
 local unloadAll: () -> ()
 
 buildTabSafe(tabSettings, "Settings", function(Tab)
-	Tab:CreateParagraph({
-		Title = "ZeroSnowPVE — Crystal Edition",
-		Content = "Powered by WindUI v1.6.66 • In-Memory Mode (Zero Workspace Files • Keeps Settings Across Re-Execute).",
-		Image = ZeroSnowUI:GetIcon(),
-		ImageSize = 36,
-	})
-
 	Tab:CreateSection("PVE Settings")
 
 	uiControls.AntiAfkToggle = Tab:CreateToggle({
@@ -10827,32 +10785,9 @@ buildTabSafe(tabSettings, "Settings", function(Tab)
 		Callback = function(enabled: boolean)
 			if _isResetting then return end
 			featureStates.AntiAFK = (enabled == true)
+			syncWorkspaceFolderState()
 			notify("Anti-AFK", enabled and "Enabled" or "Disabled", enabled and COLOR_OK or COLOR_ERR, 2)
 		end,
-	})
-
-	Tab:CreateSection("Session Control")
-
-	Tab:CreateButtonRow({
-		Height = 36,
-		Buttons = {
-			{
-				Text = "Reset Features",
-				Color = COLOR_WARN,
-				Callback = function()
-					resetAllFeaturesToDefault("Reset all PVE features to default!")
-				end,
-			},
-			{
-				Text = "Unload PVE",
-				Color = COLOR_ERR,
-				Callback = function()
-					if unloadAll then
-						unloadAll()
-					end
-				end,
-			},
-		},
 	})
 end)
 
@@ -10878,7 +10813,7 @@ local function preloadAndHydrateAsync()
 		GameBridge:InitPlayerDataSync()
 	end)
 
-	local netNames = { "PVERun", "Inputs", "StatePacket", "GeneralPacket", "SkillsPacket", "MovementPacket" }
+	local netNames = { "PVERun", "Inputs", "StatePacket", "GeneralPacket", "SkillsPacket" }
 	for _, netName in ipairs(netNames) do
 		if not monitorActive then
 			return
@@ -10890,7 +10825,6 @@ local function preloadAndHydrateAsync()
 	pcall(function() GameBridge:TryRequireControllerTimed("Agent/AgentController", false, 0.8) end)
 	pcall(function() PVERun:BindListeners() end)
 	pcall(function() PVECombat:BindListeners() end)
-	pcall(function() CombatAssist:Init() end)
 
 	local sharedPaths = {
 		"Modes",
@@ -10932,7 +10866,12 @@ unloadAll = function()
 		idledConn:Disconnect()
 		idledConn = nil
 	end
-	CombatAssist:Destroy()
+	pcall(function()
+		local mirror = workspace:FindFirstChild("ZeroSnowPVE_Workspace")
+		if mirror then
+			mirror:Destroy()
+		end
+	end)
 	PVERun:Destroy()
 	PVECombat:Destroy()
 	GameBridge:Destroy()
@@ -10951,16 +10890,40 @@ rawset(_G, "ZeroSnowPVE", {
 	GameBridge = GameBridge,
 	PVERun = PVERun,
 	PVECombat = PVECombat,
-	CombatAssist = CombatAssist,
 	ResetToDefault = resetAllFeaturesToDefault,
 	Unload = unloadAll,
 })
 
 task.spawn(function()
+	local fsMissingStreak = 0
 	while monitorActive do
 		task.wait(1.0)
 		if not monitorActive then
 			break
+		end
+		if not _isResetting then
+			local lp = Players.LocalPlayer
+			if hasExecFs and workspaceFolderInitialized and lp and lp.Parent == Players then
+				if not isfolder("ZeroSnowPVE") or not isfile("ZeroSnowPVE/ActiveFeatures.json") then
+					fsMissingStreak += 1
+					if fsMissingStreak >= 2 then
+						fsMissingStreak = 0
+						resetAllFeaturesToDefault("ZeroSnowPVE folder deleted -> Reset to initial state!")
+					end
+				else
+					fsMissingStreak = 0
+				end
+			end
+			if not workspace:FindFirstChild("ZeroSnowPVE_Workspace") and mirrorRestoreCount < 3 then
+				mirrorRestoreCount += 1
+				local activeCount = 0
+				for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
+					if featureStates[featName] == true then
+						activeCount += 1
+					end
+				end
+				syncInGameWorkspaceMirror(activeCount)
+			end
 		end
 		if monitorActive and Window:IsVisible() and not Window:IsMinimized() then
 			local okMb, isDown = pcall(UserInputService.IsMouseButtonPressed, UserInputService, Enum.UserInputType.MouseButton1)
