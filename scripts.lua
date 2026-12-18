@@ -17,6 +17,7 @@ do
 end
 
 local Players = game:GetService("Players")
+local GuiService = game:GetService("GuiService")
 local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do
@@ -33,20 +34,23 @@ local function loadWindUI(): any
 		return rawget(_G, name)
 	end
 
-	-- Destroy any stale WindUI ScreenGuis before reload
+	-- Destroy any stale WindUI ScreenGuis before reload (deduplicating identical roots)
 	local containers: { Instance } = {}
+	local seenRoots: { [Instance]: boolean } = {}
+	local function addRoot(root: Instance?)
+		if typeof(root) == "Instance" and not seenRoots[root] then
+			seenRoots[root] = true
+			table.insert(containers, root)
+		end
+	end
 	local gethuiFn = resolveGlobal("gethui")
 	if type(gethuiFn) == "function" then
 		local okH, h = pcall(gethuiFn)
-		if okH and typeof(h) == "Instance" then
-			table.insert(containers, h)
-		end
+		if okH then addRoot(h) end
 	end
-	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-	if pg then table.insert(containers, pg) end
+	addRoot(LocalPlayer:FindFirstChildOfClass("PlayerGui"))
 	pcall(function()
-		local cg = game:GetService("CoreGui")
-		if cg then table.insert(containers, cg) end
+		addRoot(game:GetService("CoreGui"))
 	end)
 	for _, root in ipairs(containers) do
 		for _, gName in ipairs({ "WindUI", "WindUI/Notifications", "WindUI/Dropdowns", "WindUI/Tooltips", "ZeroSnowHubGui", "OkaTHUBGui" }) do
@@ -60,18 +64,65 @@ local function loadWindUI(): any
 	local ls = resolveGlobal("loadstring") or loadstring
 	assert(type(ls) == "function", "Executor does not support loadstring")
 
-	local cached = rawget(_G, "__WindUISource")
-	if type(cached) == "string" and #cached > 50000 then
-		local ch = ls(cached, "WindUI")
+	-- Tier 1: In-memory compiled closure (~5ms, zero network & zero recompile)
+	local cachedChunk = rawget(_G, "__WindUIChunk")
+	if type(cachedChunk) == "function" then
+		local ok, lib = pcall(cachedChunk)
+		if ok and type(lib) == "table" and type(lib.CreateWindow) == "function" then
+			return lib
+		end
+		rawset(_G, "__WindUIChunk", nil)
+	end
+
+	local isfileFn = resolveGlobal("isfile")
+	local readfileFn = resolveGlobal("readfile")
+	local writefileFn = resolveGlobal("writefile")
+	local makefolderFn = resolveGlobal("makefolder")
+	local isfolderFn = resolveGlobal("isfolder")
+	local delfileFn = resolveGlobal("delfile")
+	local cacheFolder = "WindUI_PortalGenuis"
+	local cachePath = cacheFolder .. "/_windui_cache.lua"
+
+	local function tryCompileAndRun(src: string, saveDisk: boolean): any?
+		local ch = ls(src, "WindUI")
 		if type(ch) == "function" then
 			local ok, lib = pcall(ch)
 			if ok and type(lib) == "table" and type(lib.CreateWindow) == "function" then
+				rawset(_G, "__WindUIChunk", ch)
+				if saveDisk and type(writefileFn) == "function" then
+					task.spawn(function()
+						pcall(function()
+							if type(isfolderFn) == "function" and type(makefolderFn) == "function" then
+								if not isfolderFn(cacheFolder) then makefolderFn(cacheFolder) end
+							elseif type(makefolderFn) == "function" then
+								pcall(makefolderFn, cacheFolder)
+							end
+							writefileFn(cachePath, src)
+						end)
+					end)
+				end
 				return lib
 			end
 		end
-		rawset(_G, "__WindUISource", nil)
+		return nil
 	end
 
+	-- Tier 2: Executor disk cache (zero network on fresh sessions)
+	if type(isfileFn) == "function" and type(readfileFn) == "function" then
+		local okExists, exists = pcall(isfileFn, cachePath)
+		if okExists and exists then
+			local okRead, diskSrc = pcall(readfileFn, cachePath)
+			if okRead and type(diskSrc) == "string" and #diskSrc > 50000 then
+				local lib = tryCompileAndRun(diskSrc, false)
+				if lib then return lib end
+			end
+			if type(delfileFn) == "function" then
+				pcall(delfileFn, cachePath)
+			end
+		end
+	end
+
+	-- Tier 3: Cold network fetch (first run only; cached asynchronously after load)
 	local reqFn = resolveGlobal("request") or resolveGlobal("http_request")
 	local function fetch(url: string): string?
 		local ok, res = pcall(function() return game:HttpGet(url, true) end)
@@ -86,21 +137,15 @@ local function loadWindUI(): any
 	end
 
 	local urls = {
+		"https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
 		"https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
 		"https://github.com/Footagesus/WindUI/releases/download/1.6.66/main.lua",
-		"https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
 	}
 	for _, url in ipairs(urls) do
 		local src = fetch(url)
 		if src then
-			local ch = ls(src, "WindUI")
-			if type(ch) == "function" then
-				local ok, lib = pcall(ch)
-				if ok and type(lib) == "table" and type(lib.CreateWindow) == "function" then
-					rawset(_G, "__WindUISource", src)
-					return lib
-				end
-			end
+			local lib = tryCompileAndRun(src, true)
+			if lib then return lib end
 		end
 	end
 	error("Failed to load WindUI library")
@@ -2302,43 +2347,6 @@ local function triggerPromptSafe(targetInfo, token: number): boolean
 	return confirmed
 end
 
-function Material:ScanNow(): string
-	local matches, countsByName = scanMatchingNodes(true)
-	local first = matches[1]
-	if first then
-		lastSummaryText = ("Found %d • Nearest: %s (%.0fm)"):format(#matches, first.name, first.dist)
-		return lastSummaryText
-	end
-	local root = getRootPart()
-	if root then
-		local _, biomeKey, _, bDist = getBestBiomeForSelected(root.Position)
-		if biomeKey and bDist then
-			lastSummaryText = ("Direction to %s: %.0fm"):format(BIOME_LABELS[biomeKey] or biomeKey, bDist)
-			return lastSummaryText
-		end
-	end
-	local countTypes = 0
-	for _ in pairs(countsByName) do
-		countTypes += 1
-	end
-	if countTypes > 0 then
-		lastSummaryText = ("No %s nearby (%d other types around)."):format(getSelectedItemsLabel(), countTypes)
-	else
-		lastSummaryText = "No materials found within scan radius."
-	end
-	return lastSummaryText
-end
-
-function Material:SetScanEsp(enabled: boolean)
-	config.ScanEsp = enabled
-	refreshLoopState()
-end
-
-function Material:SetShowBeam(enabled: boolean)
-	config.ShowBeam = enabled
-	refreshLoopState()
-end
-
 local function pivotCharacterSafely(destPos: Vector3, lookAtPos: Vector3?): boolean
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -3935,10 +3943,6 @@ function Material:SetLootDelay(seconds: number)
 	config.LootDelay = math.clamp(seconds, 0.03, 0.50)
 end
 
-function Material:SetFlySpeed(speed: number)
-	config.FlySpeed = math.clamp(speed, 25, 250)
-end
-
 local function normalizeMaterialId(raw: any): string
 	local s = tostring(raw or ""):gsub("^%s+", ""):gsub("%s+$", "")
 	if s == "" then
@@ -4027,14 +4031,6 @@ function Material:SetSelectedItem(itemId: string?)
 	end
 end
 
-function Material:GetSelectedItems(): { string }
-	return table.clone(config.SelectedItemList)
-end
-
-function Material:GetSelectedItemsLabel(): string
-	return getSelectedItemsLabel()
-end
-
 function Material:SetMaxDistance(dist: number)
 	config.MaxDistance = math.max(100, dist)
 	if config.ScanEsp or config.ShowBeam then
@@ -4048,28 +4044,6 @@ function Material:SetAutoCrossPlanet(enabled: boolean)
 	exploreStepIdx = 0
 end
 
-function Material:SetTravelMethod(method: string)
-	if method == "SmartAuto" or method == "BypassOnly" or method == "PortalGunOnly" then
-		config.TravelMethod = method
-	end
-end
-
-function Material:TravelToSelectedItemWorld(): (boolean, string)
-	if config.SelectedItems["ALL"] or #config.SelectedItemList == 0 then
-		return false, "Select 1 or more specific materials first"
-	end
-	local req, pickedId = pickWorldReqForSelectedItems(true)
-	if not req then
-		return false, "Selected materials are on Earth or have no world target"
-	end
-	if isPlayerInWorldTarget(req) then
-		return true, ("Already at %s (%s)"):format(req.displayName, tostring(pickedId or ""))
-	end
-	local okTr, msgTr = travelToWorldForMaterial(req)
-	lastCollectMsg = msgTr
-	return okTr, msgTr
-end
-
 function Material:TravelToWorldId(worldOrPlanetId: string): (boolean, string)
 	local req = getWorldTargetFromId(worldOrPlanetId)
 	if not req then
@@ -4081,45 +4055,6 @@ function Material:TravelToWorldId(worldOrPlanetId: string): (boolean, string)
 	local okTr, msgTr = travelToWorldForMaterial(req)
 	lastCollectMsg = msgTr
 	return okTr, msgTr
-end
-
-function Material:SetPortalGunCode(rawDimId: string): (boolean, string)
-	local req = getWorldTargetFromId(rawDimId)
-	local code = (req and req.portalCode) or tostring(rawDimId or "")
-	code = string.gsub(code, "^[Cc]%-(%d+)$", "C%1")
-	if code == "" then
-		return false, "Empty dimension code"
-	end
-	configurePortalGunTarget(code)
-	return true, code
-end
-
-function Material:SetSelectedWorlds(worldIds: { string })
-	local clean: { string } = {}
-	local seen: { [string]: boolean } = {}
-	for _, raw in ipairs(worldIds) do
-		local id = tostring(raw or "")
-		if id ~= "" and not seen[id] then
-			seen[id] = true
-			table.insert(clean, id)
-		end
-	end
-	if #clean == 0 then
-		clean = { "Moon" }
-	end
-	config.SelectedWorlds = clean
-	config.SelectedWorld = clean[1]
-	config.WorldCycleIdx = 1
-end
-
-function Material:SetSelectedWorld(worldOrPlanetId: string)
-	if type(worldOrPlanetId) == "string" and worldOrPlanetId ~= "" then
-		self:SetSelectedWorlds({ worldOrPlanetId })
-	end
-end
-
-function Material:GetSelectedWorlds(): { string }
-	return table.clone(config.SelectedWorlds)
 end
 
 function Material:GetPlanetAndWorldOptions(): ({ string }, { [string]: string })
@@ -4191,96 +4126,6 @@ function Material:GetPlanetAndWorldOptions(): ({ string }, { [string]: string })
 		config.SelectedWorlds = { defW }
 	end
 	return options, labelToId
-end
-
-function Material:FastTravelToSelectedWorld(mode: string?): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	local list = if #config.SelectedWorlds > 0 then config.SelectedWorlds else { tostring(config.SelectedWorld or "Moon") }
-	local chosenIdx = ((config.WorldCycleIdx - 1) % #list) + 1
-	if #list > 1 then
-		-- Prefer a checked world we aren't already in, then advance cycle index for the next press
-		for step = 0, #list - 1 do
-			local candIdx = ((config.WorldCycleIdx - 1 + step) % #list) + 1
-			local candId = list[candIdx]
-			local candReq = if candId == "HOME" or candId == "C137" or candId == "Earth" then nil else getWorldTargetFromId(candId)
-			local alreadyThere = if candReq then isPlayerInWorldTarget(candReq) else isNowHomeDim()
-			if not alreadyThere then
-				chosenIdx = candIdx
-				break
-			end
-		end
-		config.WorldCycleIdx = (chosenIdx % #list) + 1
-	end
-	local targetId = tostring(list[chosenIdx] or "Moon")
-	config.SelectedWorld = targetId
-	if targetId == "HOME" or targetId == "C137" or targetId == "Earth" then
-		return self:ForceSendHomeNow()
-	end
-	local req = getWorldTargetFromId(targetId)
-	if not req then
-		return false, "Unknown planet/world: " .. targetId
-	end
-
-	local travelMode = tostring(mode or "Instant")
-	if travelMode == "Portal" then
-		local okP, msgP = tryPortalGunToTarget(req)
-		if okP then
-			lastHomeMsg = msgP
-			sendNotice("Portal Travel", msgP, Color3.fromRGB(52, 211, 153))
-			return true, msgP
-		end
-		sendNotice("Portal Travel", msgP, Color3.fromRGB(251, 191, 36))
-		return false, msgP
-	elseif travelMode == "Fly" then
-		if not isPlayerInWorldTarget(req) then
-			local okEnter, msgEnter = travelToWorldForMaterial(req)
-			if not okEnter then
-				sendNotice("Planet Fly", msgEnter, Color3.fromRGB(248, 113, 113))
-				return false, msgEnter
-			end
-			task.wait(0.35)
-		end
-		local root = getRootPart()
-		if not root then
-			return false, "Character not ready"
-		end
-		local expPos, expDim, zoneCenter = getProcExploreWaypoint(root.Position)
-		local flyGoal = expPos or zoneCenter or (root.Position + root.CFrame.LookVector * 220 + Vector3.new(0, 28, 0))
-		autoLoopToken += 1
-		local flyToken = autoLoopToken
-		lastHomeMsg = ("Flying across %s..."):format(req.displayName)
-		sendNotice("Planet Fly", lastHomeMsg, Color3.fromRGB(56, 189, 248))
-		flyTowardsTarget(flyGoal, 16, flyToken, nil, nil, true)
-		stopFlightSession()
-		local doneMsg = ("Flew to sector in %s"):format(tostring(expDim or req.displayName))
-		lastHomeMsg = doneMsg
-		sendNotice("Planet Fly", doneMsg, Color3.fromRGB(52, 211, 153))
-		return true, doneMsg
-	else
-		-- Instant Teleport / Bypass mode
-		if req.kind == "planet" and req.planetId then
-			local okB, msgB = bypassViaPlanetTravel(req.planetId, req.displayName)
-			if okB then
-				lastHomeMsg = msgB
-				sendNotice("Planet Teleport", msgB, Color3.fromRGB(52, 211, 153))
-				return true, msgB
-			end
-		end
-		-- Fallback 1: Direct 3D Coordinate Warp via WorldOrigins / DimensionBounds / WorldInfo (0s wait, no PortalGun required)
-		local okW, msgW = directCoordinateWarpToWorld(req)
-		if okW then
-			lastHomeMsg = msgW
-			sendNotice("World Teleport", msgW, Color3.fromRGB(52, 211, 153))
-			return true, msgW
-		end
-		-- Fallback 2: Portal Gun walk-through
-		local okTr, msgTr = travelToWorldForMaterial(req)
-		lastHomeMsg = msgTr
-		sendNotice("World Teleport", msgTr, if okTr then Color3.fromRGB(52, 211, 153) else Color3.fromRGB(251, 191, 36))
-		return okTr, msgTr
-	end
 end
 
 function Material:GetMaterialOptions(): ({ string }, { [string]: string })
@@ -4386,118 +4231,6 @@ function Material:GetMaterialOptions(): ({ string }, { [string]: string })
 	end
 
 	return options, labelToId
-end
-
-function Material:GetPlanetMaterialsTableText(): string
-	local gd = getGameData()
-	local lines: { string } = {}
-	local listedPlanets: { [string]: boolean } = {}
-	local listedDims: { [string]: boolean } = {}
-
-	local function itemName(id: string): string
-		local nm = getItemMeta(id)
-		return if nm ~= "" then nm else id
-	end
-
-	table.insert(lines, "[1] EARTH (C137 & WILD BIOMES)")
-	table.insert(lines, "• Earth C137 (Town/Shops): Scrap Metal, Electronic Parts, Premium Bottled Water")
-	table.insert(lines, "• Volcanic Lands (Heat Suit): Magma Shard")
-	table.insert(lines, "• Snow Mountains (Thermal Suit): Frost Gem")
-	table.insert(lines, "• Caves / Red Canyons (Miner Suit): Deep Quartz")
-	listedDims["C137"] = true
-
-	table.insert(lines, "")
-	table.insert(lines, "[2] DIMENSIONS (PORTAL GUN)")
-	if gd and type(gd.Dimensions) == "table" then
-		for _, dim in ipairs(gd.Dimensions) do
-			if type(dim) == "table" and dim.id then
-				local dId = tostring(dim.id)
-				local mats: { string } = {}
-				if type(dim.resource) == "string" and dim.resource ~= "" then
-					table.insert(mats, itemName(dim.resource))
-				end
-				if gd.Items then
-					for itemId, meta in pairs(gd.Items) do
-						if type(meta) == "table" and tostring(meta.dim or "") == dId then
-							local n = itemName(tostring(itemId))
-							if not table.find(mats, n) then
-								table.insert(mats, n)
-							end
-						end
-					end
-				end
-				if #mats > 0 then
-					listedDims[dId] = true
-					if dId ~= "C137" then
-						table.insert(lines, ("• %s [%s]: %s"):format(tostring(dim.name or dId), dId, table.concat(mats, ", ")))
-					end
-				end
-			end
-		end
-	end
-	if not listedDims["FROOPYLAND"] then
-		table.insert(lines, "• Froopyland (Magic Chalk) [FROOPYLAND]: " .. itemName("FroopyGoo"))
-		listedDims["FROOPYLAND"] = true
-	end
-	if not listedDims["Valhalla"] then
-		table.insert(lines, "• Valhalla (Golden Gun: VALHALLA) [Valhalla]: " .. itemName("ValhallaWood") .. ", " .. itemName("ValhallaStone"))
-		listedDims["Valhalla"] = true
-	end
-
-	table.insert(lines, "")
-	table.insert(lines, "[3] PLANETS")
-	if gd and type(gd.Planets) == "table" then
-		for _, pl in ipairs(gd.Planets) do
-			if type(pl) == "table" and pl.id then
-				local pId = tostring(pl.id)
-				listedPlanets[pId] = true
-				local mats: { string } = {}
-				if type(pl.item) == "string" and pl.item ~= "" then
-					table.insert(mats, itemName(pl.item))
-				end
-				if gd.Items then
-					for itemId, meta in pairs(gd.Items) do
-						if type(meta) == "table" and tostring(meta.planet or "") == pId then
-							local n = itemName(tostring(itemId))
-							if not table.find(mats, n) then
-								table.insert(mats, n)
-							end
-						end
-					end
-				end
-				local matStr = if #mats > 0 then table.concat(mats, ", ") else "None"
-				table.insert(lines, ("• %s [%s]: %s"):format(tostring(pl.name or pId), pId, matStr))
-			end
-		end
-	end
-
-	-- Include any extra planets/dims defined directly on GameData.Items
-	local extraRows: { string } = {}
-	if gd and type(gd.Items) == "table" then
-		for itemId, meta in pairs(gd.Items) do
-			if type(meta) == "table" then
-				local pId = tostring(meta.planet or "")
-				local dId = tostring(meta.dim or "")
-				if pId ~= "" and not listedPlanets[pId] then
-					listedPlanets[pId] = true
-					table.insert(extraRows, ("• %s [%s]: %s"):format(pId, pId, itemName(tostring(itemId))))
-				elseif dId ~= "" and not listedDims[dId] then
-					listedDims[dId] = true
-					table.insert(extraRows, ("• %s [%s]: %s"):format(dId, dId, itemName(tostring(itemId))))
-				end
-			end
-		end
-	end
-	if #extraRows > 0 then
-		table.sort(extraRows)
-		table.insert(lines, "")
-		table.insert(lines, "[4] EXTRA PLANETS & AREAS")
-		for _, r in ipairs(extraRows) do
-			table.insert(lines, r)
-		end
-	end
-
-	return table.concat(lines, "\n")
 end
 
 local function findLocalPlayerBase(): Model?
@@ -4781,219 +4514,6 @@ local function dispatchServerReturnHome(inOrbit: boolean, curDimStr: string): bo
 	end
 
 	return isNowHomeDim()
-end
-
-function Material:GetHomeStatusText(): string
-	local curDim = tostring(LocalPlayer:GetAttribute("CurrentDimension") or "C137")
-	local homeDimAttr = LocalPlayer:GetAttribute("HomeDimension")
-	local homeDim = if homeDimAttr ~= nil then tostring(homeDimAttr) else curDim
-
-	local distText = "Not found"
-	local root = getRootPart()
-	local house = findLocalPlayerBase()
-	local targetPos: Vector3? = nil
-	if house then
-		local garage = house:FindFirstChild("Garage") or house:FindFirstChild("Garage", true)
-		if garage then
-			local okG, gcf = pcall(function()
-				return if garage:IsA("BasePart") then garage.CFrame else (garage :: Model):GetPivot()
-			end)
-			if okG and gcf then
-				targetPos = gcf.Position
-			end
-		end
-	end
-	if targetPos and (homeDimAttr == nil or curDim == homeDim) then
-		cachedGarageSpot = findGarageSpot(house) or targetPos
-	end
-	if not targetPos then
-		local hp = LocalPlayer:GetAttribute("HomePos")
-		if typeof(hp) == "Vector3" then
-			targetPos = hp
-			cachedHomeOrigin = hp
-		end
-	end
-
-	if homeDimAttr ~= nil and curDim ~= homeDim then
-		distText = "Other Dimension"
-	elseif root and targetPos then
-		local dist = math.floor((targetPos - root.Position).Magnitude)
-		if dist <= 22 then
-			distText = ("Inside / At Garage (%d m)"):format(dist)
-		else
-			distText = ("%d m away"):format(dist)
-		end
-	end
-
-	return ("Home Dim: %s | Current: %s | Garage: %s\nStatus: %s"):format(homeDim, curDim, distText, lastHomeMsg)
-end
-
-function Material:TeleportToHome(useServerOnly: boolean?): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	if isTeleportLockActive() then
-		return false, "Teleport already in progress"
-	end
-	acquireTeleportLock()
-
-	local finalOk = false
-	local finalMsg = "Teleport failed"
-
-	local runOk, runErr = pcall(function()
-		if config.AutoCollect then
-			config.AutoCollect = false
-			autoLoopToken += 1
-			autoWatchdogToken += 1
-			autoLoopRunning = false
-			lastCollectMsg = "Disabled (Teleported Home)"
-			if beforeTeleportCallback then
-				pcall(beforeTeleportCallback)
-			end
-			refreshLoopState()
-		end
-		stopFlightSession()
-
-		local char = LocalPlayer.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local root = getRootPart()
-		if not char or not hum or not root or hum.Health <= 0 then
-			finalOk = false
-			finalMsg = "Character not ready"
-			lastHomeMsg = finalMsg
-			sendNotice("Teleport to Home", finalMsg, Color3.fromRGB(248, 113, 113))
-			return
-		end
-
-		if hum.Sit or hum.SeatPart then
-			hum.Sit = false
-			task.wait(0.08)
-		end
-
-		local curDim = LocalPlayer:GetAttribute("CurrentDimension")
-		local homeDim = LocalPlayer:GetAttribute("HomeDimension")
-		local homePos = LocalPlayer:GetAttribute("HomePos")
-		local inOrbit = LocalPlayer:GetAttribute("InOrbit") == true
-		local inOtherDim = (homeDim ~= nil and curDim ~= nil and curDim ~= homeDim) or inOrbit
-
-		if useServerOnly == true or inOtherDim then
-			dispatchServerReturnHome(inOrbit, tostring(curDim or ""))
-			if useServerOnly == true then
-				local inCombat, combatRem = isPlayerInCombat()
-				if inCombat then
-					lastHomeMsg = ("Combat active (%.1fs) - use FORCE HOME for instant safe evade"):format(combatRem)
-				else
-					lastHomeMsg = "Server GoHome + PlanetTravel(home) triggered"
-				end
-				finalOk = true
-				finalMsg = lastHomeMsg
-				sendNotice("Server Go Home", lastHomeMsg, Color3.fromRGB(56, 189, 248))
-				return
-			end
-
-			lastHomeMsg = "Returning to Home dimension..."
-			sendNotice("Teleport to Home", lastHomeMsg, Color3.fromRGB(56, 189, 248))
-
-			local waitStart = os.clock()
-			while not destroyed and os.clock() - waitStart < 8.5 do
-				task.wait(0.25)
-				local nowDim = LocalPlayer:GetAttribute("CurrentDimension")
-				local nowOrbit = LocalPlayer:GetAttribute("InOrbit") == true
-				if (homeDim == nil or nowDim == homeDim) and not nowOrbit and findLocalPlayerBase() then
-					break
-				end
-				if not isPlayerInCombat() then
-					dispatchServerReturnHome(nowOrbit, tostring(nowDim or ""))
-				end
-			end
-		end
-
-		local stillOtherDim = (homeDim ~= nil and LocalPlayer:GetAttribute("CurrentDimension") ~= nil and LocalPlayer:GetAttribute("CurrentDimension") ~= homeDim)
-			or (LocalPlayer:GetAttribute("InOrbit") == true)
-		local house = findLocalPlayerBase()
-		if stillOtherDim and not house then
-			finalOk = false
-			finalMsg = "GoHome sent; waiting for Home dimension to load"
-			lastHomeMsg = finalMsg
-			sendNotice("Teleport to Home", finalMsg, Color3.fromRGB(250, 204, 21))
-			return
-		end
-
-		if not house and typeof(homePos) == "Vector3" then
-			lastHomeMsg = "Streaming Home / Garage..."
-			safeRequestStreamAround(homePos, 4.0, 1.4)
-			pivotCharacterSafely(homePos + Vector3.new(0, 6, 0), nil)
-			root = getRootPart()
-			if root then
-				root.Anchored = true
-				local streamStart = os.clock()
-				while not destroyed and os.clock() - streamStart < 1.8 do
-					house = findLocalPlayerBase()
-					if house and (house:FindFirstChild("Garage") or house:FindFirstChild("Garage", true)) then
-						break
-					end
-					task.wait(0.15)
-				end
-				if root.Parent then
-					root.Anchored = false
-				end
-			end
-		end
-
-		local destPos, lookPos, spotLabel = findGarageSpot(house)
-		if not destPos and typeof(homePos) == "Vector3" then
-			local scale = getCharacterScale()
-			destPos = homePos + Vector3.new(0, 4 * scale, 0)
-			spotLabel = "Home Position"
-		end
-
-		if not destPos then
-			finalOk = false
-			finalMsg = "Home / Garage not found in workspace"
-			lastHomeMsg = finalMsg
-			sendNotice("Teleport to Home", finalMsg, Color3.fromRGB(248, 113, 113))
-			return
-		end
-
-		safeRequestStreamAround(destPos, 2.5, 1.0)
-		local moved = pivotCharacterSafely(destPos, lookPos)
-		if not moved then
-			finalOk = false
-			finalMsg = "Failed to move character"
-			lastHomeMsg = finalMsg
-			sendNotice("Teleport to Home", finalMsg, Color3.fromRGB(248, 113, 113))
-			return
-		end
-
-		task.wait(0.03)
-		local rAfter = getRootPart()
-		local cAfter = LocalPlayer.Character
-		local hAfter = cAfter and cAfter:FindFirstChildOfClass("Humanoid")
-		if rAfter then
-			rAfter.Anchored = false
-			rAfter.AssemblyLinearVelocity = Vector3.zero
-			rAfter.AssemblyAngularVelocity = Vector3.zero
-		end
-		if hAfter then
-			hAfter.PlatformStand = false
-		end
-
-		lastHomeMsg = "Teleported to " .. spotLabel
-		finalOk = true
-		finalMsg = lastHomeMsg
-		sendNotice("Teleport to Home", "Arrived at " .. spotLabel .. ".", Color3.fromRGB(52, 211, 153))
-	end)
-
-	releaseTeleportLock()
-	if not runOk then
-		local rRecover = getRootPart()
-		if rRecover then
-			rRecover.Anchored = false
-		end
-		lastHomeMsg = "Error: " .. tostring(runErr)
-		return false, lastHomeMsg
-	end
-	return finalOk, finalMsg
 end
 
 local QUICK_STATIONS = {
@@ -5438,10 +4958,6 @@ local function isWorkbenchUiVisible(): boolean
 	return false
 end
 
-function Material:IsWorkbenchOpen(): boolean
-	return isWorkbenchUiVisible()
-end
-
 local function resolveExecGlobal(name: string): any
 	local okGenv, genv = pcall(function()
 		return getgenv and getgenv()
@@ -5583,53 +5099,6 @@ local function findClosestWorkbenchPrompt(maxRange: number): (ProximityPrompt?, 
 		return nil, nil, nearDist
 	end
 	return nearPrompt, nearPos, nearDist
-end
-
-function Material:OpenWorkbenchNearOnly(): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	if isWorkbenchUiVisible() then
-		return true, "Workbench already open"
-	end
-
-	local isPocket = LocalPlayer:GetAttribute("PocketWorkbench") == true or LocalPlayer:GetAttribute("RickEyeOn") == true
-	local nearPrompt, _, nearDist = findClosestWorkbenchPrompt(24)
-
-	if not isPocket and nearDist > 24 then
-		if nearDist < 1e7 then
-			return false, ("Too far from Workbench (%.0fm > 24m) - use Teleport to Workbench first"):format(nearDist)
-		end
-		return false, "Not near Workbench - use Teleport to Workbench first"
-	end
-
-	local opened = false
-	if nearPrompt and nearDist <= 24 and (nearPrompt.Enabled ~= false) then
-		opened = fireOrHoldPrompt(nearPrompt, function()
-			return not destroyed
-		end, false)
-		if opened then
-			local waitEnd = os.clock() + 0.16
-			while not isWorkbenchUiVisible() and os.clock() < waitEnd and not destroyed do
-				task.wait(0.03)
-			end
-		end
-	end
-
-	if not isWorkbenchUiVisible() then
-		if trySignalOpenCraftingRemote() then
-			opened = true
-		end
-	end
-
-	if isWorkbenchUiVisible() then
-		opened = true
-	end
-	if opened then
-		lastHomeMsg = "Workbench opened"
-		return true, lastHomeMsg
-	end
-	return false, "Could not open Workbench"
 end
 
 function Material:OpenWorkbench(silentMode: boolean?): (boolean, string)
@@ -5919,49 +5388,6 @@ function Material:QuickInteract(stationKey: string): (boolean, string, boolean)
 	return finalOk, finalMsg, (finalOk and spec.opensFullUi == true)
 end
 
-function Material:ReturnToSavedSpot(): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	if not savedReturnCFrame then
-		return false, "No previous spot saved yet"
-	end
-	if isTeleportLockActive() then
-		return false, "Teleport already in progress"
-	end
-	local curDim = LocalPlayer:GetAttribute("CurrentDimension")
-	if savedReturnDim ~= nil and curDim ~= nil and curDim ~= savedReturnDim then
-		return false, ("Switch back to dimension %s first"):format(tostring(savedReturnDim))
-	end
-
-	acquireTeleportLock()
-	local targetCF = savedReturnCFrame
-	local finalOk = false
-	local finalMsg = "Return failed"
-
-	pcall(function()
-		local readyOk, readyErr = prepareForTeleport("Paused (Returned)")
-		if not readyOk then
-			finalMsg = readyErr
-			return
-		end
-		safeRequestStreamAround(targetCF.Position, 2.5, 0.9)
-		local moved = pivotCharacterSafely(targetCF.Position, targetCF.Position + targetCF.LookVector * 10)
-		if moved then
-			task.wait(0.03)
-			savedReturnCFrame = nil
-			savedReturnDim = nil
-			finalOk = true
-			finalMsg = "Returned to previous location"
-			lastHomeMsg = finalMsg
-			sendNotice("Return", finalMsg, Color3.fromRGB(52, 211, 153))
-		end
-	end)
-
-	releaseTeleportLock()
-	return finalOk, finalMsg
-end
-
 function Material:ForceSendHomeNow(): (boolean, string)
 	if destroyed then
 		return false, "Menu unloaded"
@@ -6220,220 +5646,8 @@ function Material:SafeReturnEarthHouse(): (boolean, string)
 	return self:ForceSendHomeNow()
 end
 
-function Material:TravelToCitadelStand(standKind: string?): (boolean, string, ProximityPrompt?)
-	if destroyed then
-		return false, "Menu unloaded", nil
-	end
-	if isTeleportLockActive() then
-		local waitEnd = os.clock() + 2.5
-		while isTeleportLockActive() and os.clock() < waitEnd and not destroyed do
-			task.wait(0.08)
-		end
-	end
-
-	acquireTeleportLock()
-	local finalOk = false
-	local finalMsg = "Citadel travel failed"
-	local foundPrompt: ProximityPrompt? = nil
-
-	local runOk, runErr = pcall(function()
-		local readyOk, readyErr = prepareForTeleport("Paused (Citadel Shop)")
-		if not readyOk then
-			finalMsg = readyErr
-			return
-		end
-
-		local root0 = getRootPart()
-		local curDim = tostring(LocalPlayer:GetAttribute("CurrentDimension") or "")
-		local citReq = getWorldTargetFromId("Citadel")
-
-		if root0 and curDim ~= "Citadel" then
-			savedReturnCFrame = root0.CFrame
-			savedReturnDim = LocalPlayer:GetAttribute("CurrentDimension")
-		end
-
-		if curDim ~= "Citadel" and citReq then
-			local okP = tryPortalGunToTarget(citReq)
-			if not okP then
-				local okW, msgW = directCoordinateWarpToWorld(citReq)
-				if not okW then
-					finalMsg = msgW
-					return
-				end
-			else
-				task.wait(0.25)
-			end
-		end
-
-		local kind = string.lower(tostring(standKind or "market"))
-		local kwMap: { [string]: { string } } = {
-			pawn = { "pawn", "sell", "scrap", "material", "trade" },
-			serum = { "serum", "race", "dna", "gene" },
-			morty = { "morty", "daycare", "gacha" },
-			market = { "schmeckle", "market", "crate", "vendor", "merchant", "shop" },
-		}
-		local excludeMap: { [string]: { string } } = {
-			market = { "serum", "race", "dna", "gene", "pawn", "sell", "scrap", "morty", "daycare", "gacha" },
-			pawn = { "serum", "race", "dna", "gene", "schmeckle", "morty", "daycare", "gacha" },
-			serum = { "schmeckle", "pawn", "sell", "scrap", "morty", "daycare", "gacha" },
-			morty = { "serum", "race", "dna", "gene", "schmeckle", "pawn" },
-		}
-		local keywords = kwMap[kind] or kwMap.market
-		local excludes = excludeMap[kind] or {}
-
-		local function scanCitadelStand(): (ProximityPrompt?, Vector3?)
-			local cit = workspace:FindFirstChild("Dim_Citadel")
-			if not cit then
-				return nil, nil
-			end
-			local bestScore = -1
-			local bestP: ProximityPrompt? = nil
-			local bestPos: Vector3? = nil
-			local rNow = getRootPart()
-			for _, desc in ipairs(cit:GetDescendants()) do
-				if desc:IsA("ProximityPrompt") and desc.Enabled then
-					local pPos = getPromptWorldPos(desc)
-					if pPos then
-						local haystack = string.lower(
-							(desc.Name or "")
-								.. " "
-								.. (desc.ActionText or "")
-								.. " "
-								.. (desc.ObjectText or "")
-								.. " "
-								.. (if desc.Parent then desc.Parent.Name else "")
-								.. " "
-								.. (if desc.Parent and desc.Parent.Parent then desc.Parent.Parent.Name else "")
-						)
-						local excluded = false
-						for _, exKw in ipairs(excludes) do
-							if string.find(haystack, exKw, 1, true) then
-								excluded = true
-								break
-							end
-						end
-						if not excluded then
-							local score = 0
-							for idx, kw in ipairs(keywords) do
-								if string.find(haystack, kw, 1, true) then
-									score = 100 - idx
-									break
-								end
-							end
-							if score >= 50 and (score > bestScore or (score == bestScore and rNow and bestPos and (pPos - rNow.Position).Magnitude < (bestPos - rNow.Position).Magnitude)) then
-								bestScore = score
-								bestP = desc
-								bestPos = pPos
-							end
-						end
-					end
-				end
-			end
-			return bestP, bestPos
-		end
-
-		local pStand, posStand = scanCitadelStand()
-		if not pStand then
-			local cit = workspace:FindFirstChild("Dim_Citadel")
-			local centerPos: Vector3? = nil
-			if cit then
-				local tc = cit:GetAttribute("TrafficCenter")
-				if typeof(tc) == "Vector3" then
-					centerPos = tc
-				else
-					local sc = cit:FindFirstChild("Domes") and cit.Domes:FindFirstChild("Shell_Central")
-					if sc and sc:IsA("Model") then
-						local okCf, cf = pcall(function() return sc:GetPivot() end)
-						if okCf and cf then
-							centerPos = Vector3.new(cf.Position.X, cf.Position.Y - 260, cf.Position.Z)
-						end
-					end
-				end
-			end
-			if centerPos then
-				safeRequestStreamAround(centerPos, 3.0, 1.2)
-				local hit = workspace:Raycast(centerPos + Vector3.new(0, 120, 0), Vector3.new(0, -300, 0), sharedFloorParams)
-				local landPos = if hit then (hit.Position + Vector3.new(0, 4.0 * getCharacterScale(), 0)) else (centerPos + Vector3.new(0, 4.5, 0))
-				pivotCharacterSafely(landPos, landPos + Vector3.new(0, 0, -10))
-				task.wait(0.25)
-				pStand, posStand = scanCitadelStand()
-			end
-		end
-
-		if pStand and posStand then
-			foundPrompt = pStand
-			local rNow = getRootPart()
-			if rNow and (posStand - rNow.Position).Magnitude > 6.5 then
-				local stepDir = Vector3.new(rNow.Position.X - posStand.X, 0, rNow.Position.Z - posStand.Z)
-				local unitDir = if stepDir.Magnitude > 0.3 then stepDir.Unit else Vector3.new(-1, 0, 0)
-				local standSpot = posStand + unitDir * 3.8 + Vector3.new(0, 2.2, 0)
-				pivotCharacterSafely(standSpot, posStand)
-				task.wait(0.12)
-			end
-		end
-
-		local rFinal = getRootPart()
-		if rFinal and rFinal.Parent then
-			rFinal.Anchored = false
-			rFinal.AssemblyLinearVelocity = Vector3.zero
-			rFinal.AssemblyAngularVelocity = Vector3.zero
-		end
-		-- Allow 2 physics/replication beats so Server sees updated unanchored HumanoidRootPart position before shop invoke
-		task.wait(0.22)
-
-		finalOk = true
-		finalMsg = if foundPrompt
-			then ("At Citadel %s stand (%s)"):format(kind, tostring(foundPrompt.ObjectText ~= "" and foundPrompt.ObjectText or foundPrompt.Name))
-			else ("Arrived in Citadel Central (%s)"):format(kind)
-		lastHomeMsg = finalMsg
-	end)
-
-	releaseTeleportLock()
-	if not runOk then
-		finalMsg = "Citadel travel error: " .. tostring(runErr)
-		return false, finalMsg, nil
-	end
-	return finalOk, finalMsg, foundPrompt
-end
-
-function Material:OpenCitadelStand(standKind: string?): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	local ok, msg, prompt = self:TravelToCitadelStand(standKind)
-	if not ok then
-		return false, msg
-	end
-	if prompt and prompt.Enabled then
-		local triggered = fireOrHoldPrompt(prompt, function()
-			return not destroyed
-		end, false)
-		if triggered then
-			return true, msg .. " (Opened)"
-		end
-	end
-	return true, msg
-end
-
 function Material:IsAutoCollecting(): boolean
 	return config.AutoCollect == true
-end
-
-function Material:GetStatusText(): string
-	local filterLabel = getSelectedItemsLabel()
-	if not (config.ScanEsp or config.ShowBeam or config.AutoCollect) then
-		local now = os.clock()
-		if now - cachedOffClock >= 2.5 then
-			cachedOffClock = now
-			local matches = scanMatchingNodes(true)
-			cachedOffAvail = #matches
-		end
-		return ("Filter: %s | Nearby: %d | Collected: %d\nStatus: OFF"):format(filterLabel, cachedOffAvail, collectedCount)
-	end
-	if config.ScanEsp or config.ShowBeam then
-		return ("%s\nAuto Loot (%s): %s (Collected: %d)"):format(lastSummaryText, filterLabel, lastCollectMsg, collectedCount)
-	end
-	return ("Filter: %s | Nearby: %d | Collected: %d\nAuto Loot: %s"):format(filterLabel, lastNearbyMatchCount, collectedCount, lastCollectMsg)
 end
 
 function Material:Destroy()
@@ -7448,42 +6662,6 @@ local function waitAssemblyWindow(targetSec: number, itemLabel: string, tokenToC
 	return false
 end
 
-local function hookAssemblyBench()
-	if origAssemblyRun then
-		return
-	end
-	local mod = ReplicatedStorage:FindFirstChild("AssemblyBench")
-	if mod and mod:IsA("ModuleScript") then
-		local ok, tbl = pcall(require, mod)
-		if ok and type(tbl) == "table" and type(tbl.run) == "function" then
-			assemblyBenchMod = tbl
-			origAssemblyRun = tbl.run
-			tbl.run = function(args: any)
-				-- Bypass slow 3D Assembly minigame cleanly on ALL executors (including DeltaX) when Fast Manual Craft / Auto Craft is ON
-				if not destroyed and (craftConfig.FastAssemble or craftConfig.AutoEnabled) then
-					local resId = if type(args) == "table" then tostring(args.result or "Item") else "Item"
-					local gd = getGameData()
-					local itemMeta = gd and gd.Items and gd.Items[resId]
-					local displayName = if itemMeta and itemMeta.name then tostring(itemMeta.name) else resId
-					local waitSec = math.max(learnedMinAssembleDelay, 2.2)
-					sendNotice("Fast Craft", ("Assembling %s (%.1fs)..."):format(displayName, waitSec), Color3.fromRGB(56, 189, 248))
-					local startClk = os.clock()
-					while not destroyed and (os.clock() - startClk) < waitSec do
-						task.wait(0.05)
-					end
-					if destroyed then
-						return "cancel"
-					end
-					lastCraftMsg = ("Assembled: %s"):format(displayName)
-					sendNotice("Fast Craft", ("Assembled: %s"):format(displayName), Color3.fromRGB(52, 211, 153))
-					return "done"
-				end
-				return origAssemblyRun(args)
-			end
-		end
-	end
-end
-
 local function getGameData(): any
 	if not gameDataChecked then
 		gameDataChecked = true
@@ -7656,10 +6834,6 @@ end
 function Automation:SetMenuLabHooks(synthBlockCb: ((any) -> ())?, pointCheckCb: ((number, number) -> boolean)?)
 	menuSynthBlockCallback = synthBlockCb
 	menuPointCheckCallback = pointCheckCb
-end
-
-function Automation:IsResearchIsolated(): boolean
-	return isResearchIsolated
 end
 
 function Automation:SetDependencies(matModule: any)
@@ -8017,10 +7191,6 @@ function Automation:SetAutoResearch(enabled: boolean)
 	end)
 end
 
-function Automation:SetResearchConfirmDelay(sec: number)
-	researchConfig.ConfirmDelay = math.clamp(sec, 0, 20)
-end
-
 local function getServerNow(): number
 	local ok, nowVal = pcall(function()
 		return workspace:GetServerTimeNow()
@@ -8207,52 +7377,6 @@ function Automation:SetAutoBuyFinishResearch(enabled: boolean)
 			end
 		end
 	end)
-end
-
-function Automation:GetResearchStatusText(): string
-	local gd = getGameData()
-	if not gd or type(gd.Research) ~= "table" then
-		return "GameData.Research not loaded"
-	end
-
-	local known = decodeAttrTable("Research")
-	local activeState = getResearchingState()
-	local qi = tonumber(LocalPlayer:GetAttribute("QI")) or 0
-	local totalQi = tonumber(LocalPlayer:GetAttribute("TotalQI")) or 0
-	local lv = if gd.GeniusLevel then gd.GeniusLevel(totalQi) else 1
-
-	local totalCount = #gd.Research
-	local resRaw = tostring(LocalPlayer:GetAttribute("Research") or "")
-	if resRaw ~= cachedResDoneRaw then
-		cachedResDoneRaw = resRaw
-		local cnt = 0
-		for _, r in ipairs(gd.Research) do
-			if known[r.id] then
-				cnt += 1
-			end
-		end
-		cachedResDoneCount = cnt
-	end
-	local doneCount = cachedResDoneCount
-
-	local activeLine = "Active: None"
-	if activeState and activeState.id then
-		local finishCost, rLevel, remain, rName = self:GetFinishResearchCost()
-		if remain > 0 then
-			activeLine = string.format("Active: %s (Lv.%d • %ds left • Finish: $%d)", tostring(rName), rLevel, remain, finishCost)
-		else
-			activeLine = string.format("Active: %s (Lv.%d • 0s left)", tostring(rName), rLevel)
-		end
-	end
-
-	return ("Completed: %d/%d | Lv.%d | IQ: %d\n%s\nStatus: %s"):format(
-		doneCount,
-		totalCount,
-		lv,
-		qi,
-		activeLine,
-		lastResearchMsg
-	)
 end
 
 --====================================================
@@ -8509,10 +7633,6 @@ local function ensureWorkbenchAccess(allowTeleport: boolean, autoOpenBench: bool
 	return getWorkbenchProximity()
 end
 
-function Automation:SetAutoTeleportWorkbench(enabled: boolean)
-	craftConfig.AutoTeleportBench = enabled == true
-end
-
 function Automation:CraftOnce(targetRecipeId: string?, forceFast: boolean?): (boolean, string)
 	if craftBusy or LocalPlayer:GetAttribute("Crafting") == true then
 		return false, "Craft already in progress..."
@@ -8727,188 +7847,8 @@ function Automation:CraftOnce(targetRecipeId: string?, forceFast: boolean?): (bo
 	return finalOk, finalMsg
 end
 
-function Automation:SetAutoCraft(enabled: boolean)
-	craftConfig.AutoEnabled = enabled
-	craftLoopToken += 1
-	local myToken = craftLoopToken
-	refreshSolverState()
-	if not enabled then
-		if not craftBusy and LocalPlayer:GetAttribute("Crafting") == true then
-			LocalPlayer:SetAttribute("Crafting", false)
-		end
-		lastCraftMsg = "Idle"
-		return
-	end
-
-	craftConfig.cycleIdx = 1
-	initInventorySync()
-	refreshStash(false, false)
-	hookAssemblyBench()
-
-	task.spawn(function()
-		-- Immediately teleport to & open Workbench when Auto Craft starts
-		ensureWorkbenchAccess(craftConfig.AutoTeleportBench ~= false, true)
-		local lastNotifiedErr = ""
-		while craftConfig.AutoEnabled and myToken == craftLoopToken and not destroyed do
-			local ok, msg = self:CraftOnce(nil)
-			if ok then
-				lastNotifiedErr = ""
-				sendNotice("Auto Craft", msg, Color3.fromRGB(52, 211, 153))
-				task.wait(craftConfig.Interval)
-			else
-				if msg ~= "Craft already in progress..." and msg ~= lastNotifiedErr then
-					lastNotifiedErr = msg
-					sendNotice("Auto Craft", msg, Color3.fromRGB(251, 191, 36))
-				end
-				task.wait(math.max(craftConfig.Interval, 1.4))
-			end
-		end
-	end)
-end
-
-function Automation:SetSelectedRecipes(recipeIds: { string })
-	local clean: { string } = {}
-	local seen: { [string]: boolean } = {}
-	for _, raw in ipairs(recipeIds) do
-		local id = tostring(raw or "")
-		if id ~= "" and not seen[id] then
-			seen[id] = true
-			table.insert(clean, id)
-		end
-	end
-	craftConfig.SelectedIds = clean
-	craftConfig.SelectedId = clean[1] or ""
-	craftConfig.cycleIdx = 1
-	lastCraftMsg = "Ready"
-end
-
-function Automation:SetSelectedRecipe(recipeId: string)
-	if type(recipeId) == "string" and recipeId ~= "" then
-		self:SetSelectedRecipes({ recipeId })
-	else
-		self:SetSelectedRecipes({})
-	end
-end
-
-function Automation:GetSelectedRecipes(): { string }
-	if #craftConfig.SelectedIds > 0 then
-		return table.clone(craftConfig.SelectedIds)
-	elseif craftConfig.SelectedId ~= "" then
-		return { craftConfig.SelectedId }
-	end
-	return {}
-end
-
 function Automation:SetCraftQuantity(qty: number)
 	craftConfig.Quantity = math.clamp(math.round(qty), 1, 50)
-end
-
-function Automation:SetFastAssemble(enabled: boolean)
-	craftConfig.FastAssemble = enabled
-	refreshSolverState()
-	if enabled then
-		hookAssemblyBench()
-	end
-end
-
-function Automation:SetAssembleDelay(sec: number)
-	craftConfig.AssembleDelay = math.clamp(sec, 0, 15)
-end
-
-function Automation:SetAutoClampMax(enabled: boolean)
-	craftConfig.AutoClampMax = enabled
-end
-
-function Automation:SetCraftInterval(sec: number)
-	craftConfig.Interval = math.clamp(sec, 0.25, 5)
-end
-
-function Automation:GetRecipeOptions(): ({ string }, { [string]: string })
-	initInventorySync()
-	refreshStash(false, false)
-	local gd = getGameData()
-	local options: { string } = {}
-	local labelToId: { [string]: string } = {}
-	if not gd or type(gd.Recipes) ~= "table" then
-		options[1] = "No Recipes data"
-		return options, labelToId
-	end
-	for _, rec in ipairs(gd.Recipes) do
-		local itemMeta = gd.Items and gd.Items[rec.result]
-		local display = if itemMeta and itemMeta.name then itemMeta.name else tostring(rec.result or rec.id)
-		local label = ("%s [%s]"):format(display, tostring(rec.id))
-		table.insert(options, label)
-		labelToId[label] = rec.id
-	end
-	-- Keep recipe selection empty initially so user explicitly chooses item(s) & order
-	return options, labelToId
-end
-
-function Automation:GetCraftIngredientsText(): string
-	initInventorySync()
-	refreshStash(false, false)
-	local gd = getGameData()
-	if not gd or type(gd.Recipes) ~= "table" then
-		return "GameData.Recipes not loaded"
-	end
-
-	local list = if #craftConfig.SelectedIds > 0 then craftConfig.SelectedIds elseif craftConfig.SelectedId ~= "" then { craftConfig.SelectedId } else {}
-	if #list == 0 then
-		return "No recipe selected.\nOpen the dropdown above & pick 1 or more items.\n(Items craft in the exact order selected: #1 -> #2 -> #3)"
-	end
-
-	local nextIdx = ((craftConfig.cycleIdx - 1) % #list) + 1
-	local blocks: { string } = {}
-	local shownLimit = math.min(#list, 4)
-	for idx = 1, shownLimit do
-		local recId = list[idx]
-		local recipe = findRecipeById(recId)
-		if not recipe then
-			table.insert(blocks, ("[%d] %s (Recipe not found)"):format(idx, recId))
-			continue
-		end
-		local itemMeta = gd.Items and gd.Items[recipe.result]
-		local display = if itemMeta and itemMeta.name then tostring(itemMeta.name) else tostring(recipe.result or recipe.id)
-		local unlocked = knowsRecipe(gd, recipe)
-		local afford = getAffordCount(recipe)
-		local bagCnt = getBagOwned(recipe.result)
-		local stashCnt = tonumber(stash[recipe.result]) or 0
-
-		local reqTag = if not unlocked
-			then "LOCKED"
-			elseif afford > 0 then ("Can Craft x%d"):format(afford)
-			else "Missing Mats"
-		local nextTag = if #list > 1 and idx == nextIdx then " -> [NEXT]" else ""
-		table.insert(blocks, ("[%d/%d]%s %s (Bag: %d | Stash: %d | %s)"):format(idx, #list, nextTag, display, bagCnt, stashCnt, reqTag))
-
-		if not unlocked then
-			local reqId = gd.RecipeResearch and gd.RecipeResearch[recipe.id]
-			local rName = if gd.ResearchById and gd.ResearchById[reqId] then tostring(gd.ResearchById[reqId].name or reqId) else tostring(reqId)
-			table.insert(blocks, "  Need Research: " .. rName)
-		end
-
-		if type(recipe.ingredients) == "table" and #recipe.ingredients > 0 then
-			for _, ing in ipairs(recipe.ingredients) do
-				local matId = tostring(ing.item or "")
-				local needEach = tonumber(ing.count) or 1
-				local matMeta = gd.Items and gd.Items[matId]
-				local matName = if matMeta and matMeta.name then tostring(matMeta.name) else matId
-				local haveBag = getBagOwned(matId)
-				local haveStash = tonumber(stash[matId]) or 0
-				local haveTotal = haveBag + haveStash
-				local status = if haveTotal >= needEach
-					then "OK"
-					else ("NEED %d more"):format(needEach - haveTotal)
-				table.insert(blocks, ("  - %s: %d/%d (Bag %d + Stash %d) [%s]"):format(matName, haveTotal, needEach, haveBag, haveStash, status))
-			end
-		else
-			table.insert(blocks, "  - No ingredients required")
-		end
-	end
-	if #list > shownLimit then
-		table.insert(blocks, ("... +%d more selected recipes"):format(#list - shownLimit))
-	end
-	return table.concat(blocks, "\n")
 end
 
 function Automation:GetCraftReadinessForItem(itemId: string): (boolean, string?, string?, string?)
@@ -8938,51 +7878,6 @@ function Automation:GetCraftReadinessForItem(itemId: string): (boolean, string?,
 	return true, nil, "Ready", recipe.id
 end
 
-function Automation:GetCraftStatusText(): string
-	initInventorySync()
-	refreshStash(false, false)
-	local gd = getGameData()
-	if not gd or type(gd.Recipes) ~= "table" then
-		return "GameData.Recipes not loaded"
-	end
-	local list = if #craftConfig.SelectedIds > 0 then craftConfig.SelectedIds elseif craftConfig.SelectedId ~= "" then { craftConfig.SelectedId } else {}
-	local nearBench, benchStatus = getWorkbenchProximity()
-	if not nearBench and craftConfig.AutoTeleportBench then
-		benchStatus = "Auto-Open + TP Ready"
-	end
-	if #list == 0 then
-		return ("Selected: None (Open dropdown above to pick recipes)\nBench: %s | Mode: Auto-Open Workbench\nStatus: %s"):format(benchStatus, lastCraftMsg)
-	end
-	local activeIdx = ((craftConfig.cycleIdx - 1) % #list) + 1
-	local recipe = findRecipeById(list[activeIdx] or craftConfig.SelectedId or list[1])
-	if not recipe then
-		return "No recipe selected"
-	end
-
-	local itemMeta = gd.Items and gd.Items[recipe.result]
-	local display = if itemMeta and itemMeta.name then itemMeta.name else tostring(recipe.result or recipe.id)
-	local unlocked = knowsRecipe(gd, recipe)
-	local afford = getAffordCount(recipe)
-	local owned = getBagOwned(recipe.result)
-	local stashed = tonumber(stash[recipe.result]) or 0
-
-	local craftableText = if afford > 0
-		then ("Up to %dx"):format(afford)
-		else getMissingIngredientsSummary(gd, recipe)
-	local selTag = if #list > 1 then (" [Queue %d/%d]"):format(activeIdx, #list) else ""
-
-	return ("Next: %s%s (Bag: %d | Stash: %d)\nUnlocked: %s | Bench: %s\nCraftable: %s\nStatus: %s"):format(
-		display,
-		selTag,
-		owned,
-		stashed,
-		if unlocked then "Yes" else "No",
-		benchStatus,
-		craftableText,
-		lastCraftMsg
-	)
-end
-
 --====================================================
 -- STABLE ITEM DUPE / STASH SYNC, MONEY ($) & IQ BOOSTER SUITE
 --====================================================
@@ -8991,24 +7886,6 @@ end
 --====================================================
 local cachedMoneyData: any = nil
 local moneyDataChecked = false
-
-local function getMoneyData(): any?
-	if moneyDataChecked then
-		return cachedMoneyData
-	end
-	moneyDataChecked = true
-	local okMod, mod = pcall(function()
-		local inst = ReplicatedStorage:FindFirstChild("MoneyData")
-		if inst and inst:IsA("ModuleScript") then
-			return require(inst)
-		end
-		return nil
-	end)
-	if okMod and type(mod) == "table" then
-		cachedMoneyData = mod
-	end
-	return cachedMoneyData
-end
 
 local FALLBACK_MARKET_SHOP_ITEMS = {
 	{ id = "FinishResearch", label = "Finish Research Now (Level Scaled) [FinishResearch]", price = 41000 },
@@ -9023,560 +7900,6 @@ local FALLBACK_MARKET_SHOP_ITEMS = {
 	{ id = "Medkit", label = "Plumbus Medkit ($400) [Medkit]", price = 400 },
 	{ id = "Serum", label = "Species Serum ($30,000) [Serum]", price = 30000 },
 }
-
-local function getMarketShopCatalog(): { { id: string, label: string, price: number, standKind: string } }
-	local md = getMoneyData()
-	local dynFinishCost, dynFinishLv = calculateFinishResearchCost()
-	local out: { { id: string, label: string, price: number, standKind: string } } = {}
-	if md and type(md.SHOP) == "table" and #md.SHOP > 0 then
-		for _, entry in ipairs(md.SHOP) do
-			if type(entry) == "table" and entry.key then
-				local k = tostring(entry.key)
-				local p = if k == "FinishResearch" then dynFinishCost else (tonumber(entry.price) or 0)
-				local priceFmt = if type(md.fmt) == "function" then md.fmt(p) else tostring(p)
-				local lbl = if k == "FinishResearch"
-					then ("%s (Lv.%d • $%s) [%s]"):format(tostring(entry.name or "Finish Research Now"), dynFinishLv, priceFmt, k)
-					else ("%s ($%s) [%s]"):format(tostring(entry.name or k), priceFmt, k)
-				local stand = if entry.serum then "serum" else "market"
-				table.insert(out, { id = k, label = lbl, price = p, standKind = stand })
-			end
-		end
-	end
-	if #out == 0 then
-		for _, entry in ipairs(FALLBACK_MARKET_SHOP_ITEMS) do
-			local stand = if entry.id == "Serum" then "serum" else "market"
-			local p = if entry.id == "FinishResearch" then dynFinishCost else entry.price
-			local lbl = if entry.id == "FinishResearch"
-				then ("Finish Research Now (Lv.%d • $%d) [FinishResearch]"):format(dynFinishLv, dynFinishCost)
-				else entry.label
-			table.insert(out, { id = entry.id, label = lbl, price = p, standKind = stand })
-		end
-	end
-	return out
-end
-
-local function isStandDistanceError(errText: string): boolean
-	local low = string.lower(tostring(errText or ""))
-	return string.find(low, "stand", 1, true) ~= nil
-		or string.find(low, "citadel", 1, true) ~= nil
-		or string.find(low, "close", 1, true) ~= nil
-		or string.find(low, "far", 1, true) ~= nil
-		or string.find(low, "distance", 1, true) ~= nil
-		or string.find(low, "visit", 1, true) ~= nil
-		or string.find(low, "market", 1, true) ~= nil
-		or string.find(low, "pawn", 1, true) ~= nil
-		or string.find(low, "serum", 1, true) ~= nil
-		or string.find(low, "near", 1, true) ~= nil
-		or string.find(low, "rejected", 1, true) ~= nil
-end
-
-local function getItemSellUnitPrice(itemId: string, gd: any, md: any, serverSellMap: { [string]: number }?): number
-	if serverSellMap and serverSellMap[itemId] then
-		return serverSellMap[itemId]
-	end
-	local meta = gd and gd.Items and gd.Items[itemId]
-	if md and type(md.sellValue) == "function" then
-		local okV, val = pcall(md.sellValue, itemId, meta)
-		if okV and type(val) == "number" then
-			return math.max(0, math.floor(val))
-		end
-	end
-	if meta and (meta.gear or meta.tool or meta.gadget) then
-		return 0
-	end
-	if md and type(md.NO_SELL) == "table" and md.NO_SELL[itemId] then
-		return 0
-	end
-	if md and type(md.SELL_OVERRIDE) == "table" and md.SELL_OVERRIDE[itemId] then
-		return tonumber(md.SELL_OVERRIDE[itemId]) or 0
-	end
-	if meta and meta.planet then
-		return 15
-	end
-	return if meta then 4 else 0
-end
-
-local function fetchServerSellMap(): { [string]: number }
-	local out: { [string]: number } = {}
-	if tostring(LocalPlayer:GetAttribute("CurrentDimension") or "") ~= "Citadel" then
-		return out
-	end
-	local ma = ReplicatedStorage:FindFirstChild("MoneyAction")
-	if ma and ma:IsA("RemoteFunction") then
-		local okList, listRes = safeInvokeServer(ma, 0.55, "sellList")
-		if okList and type(listRes) == "table" then
-			for _, entry in ipairs(listRes) do
-				if type(entry) == "table" and entry.id and tonumber(entry.value) then
-					out[tostring(entry.id)] = tonumber(entry.value) :: number
-				end
-			end
-		end
-	end
-	return out
-end
-
-function Automation:GetMarketOptions(): ({ string }, { [string]: string })
-	local opts: { string } = {}
-	local map: { [string]: string } = {}
-	for _, entry in ipairs(getMarketShopCatalog()) do
-		table.insert(opts, entry.label)
-		map[entry.label] = entry.id
-	end
-	return opts, map
-end
-
-function Automation:SetSelectedMarketItems(shopKeys: { string })
-	local clean: { string } = {}
-	local seen: { [string]: boolean } = {}
-	for _, raw in ipairs(shopKeys) do
-		local id = tostring(raw or "")
-		if id ~= "" and not seen[id] then
-			seen[id] = true
-			table.insert(clean, id)
-		end
-	end
-	economyConfig.SelectedMarketItems = clean
-	economyConfig.SelectedMarketItem = clean[1] or ""
-end
-
-function Automation:SetSelectedMarketItem(shopKey: string)
-	if type(shopKey) == "string" and shopKey ~= "" then
-		self:SetSelectedMarketItems({ shopKey })
-	end
-end
-
-function Automation:GetSelectedMarketItems(): { string }
-	return table.clone(economyConfig.SelectedMarketItems)
-end
-
-function Automation:GetOwnedSellableOptions(fastLocalOnly: boolean?): ({ string }, { [string]: string })
-	initInventorySync()
-	if not fastLocalOnly then
-		ensureInventoryAndStashSynced(0.35)
-	end
-	local gd = getGameData()
-	local md = getMoneyData()
-	local serverSellMap = if fastLocalOnly then {} else fetchServerSellMap()
-
-	local merged: { [string]: number } = {}
-	for id, cnt in pairs(decodeAttrTable("Bag")) do
-		local n = tonumber(cnt) or 0
-		if n > 0 then
-			merged[tostring(id)] = n
-		end
-	end
-	for id, cnt in pairs(inventory) do
-		local n = tonumber(cnt) or 0
-		if n > (merged[tostring(id)] or 0) then
-			merged[tostring(id)] = n
-		end
-	end
-
-	local rows: { { id: string, label: string, totalVal: number } } = {}
-	for itemId, qty in pairs(merged) do
-		local unitPrice = getItemSellUnitPrice(itemId, gd, md, serverSellMap)
-		if qty > 0 and unitPrice > 0 then
-			local meta = gd and gd.Items and gd.Items[itemId]
-			local displayName = if meta and meta.name then tostring(meta.name) else itemId
-			local totalVal = qty * unitPrice
-			local lbl = ("%s [%s] x%d ($%d ea = $%d)"):format(displayName, itemId, qty, unitPrice, totalVal)
-			table.insert(rows, { id = itemId, label = lbl, totalVal = totalVal })
-		end
-	end
-
-	table.sort(rows, function(a, b)
-		if a.totalVal ~= b.totalVal then
-			return a.totalVal > b.totalVal
-		end
-		return a.label < b.label
-	end)
-
-	local opts: { string } = {}
-	local map: { [string]: string } = {}
-	for _, r in ipairs(rows) do
-		table.insert(opts, r.label)
-		map[r.label] = r.id
-	end
-	return opts, map
-end
-
-function Automation:SetSelectedSellItems(itemIds: { string })
-	local clean: { string } = {}
-	local seen: { [string]: boolean } = {}
-	for _, raw in ipairs(itemIds) do
-		local id = tostring(raw or "")
-		if id ~= "" and not seen[id] then
-			seen[id] = true
-			table.insert(clean, id)
-		end
-	end
-	economyConfig.SelectedSellItems = clean
-end
-
-function Automation:GetSelectedSellItems(): { string }
-	return table.clone(economyConfig.SelectedSellItems)
-end
-
-function Automation:SetSellQuantity(qty: number)
-	economyConfig.SellQty = math.clamp(math.floor(tonumber(qty) or 0), 0, 999)
-end
-
-function Automation:SetShopAutoReturnHome(enabled: boolean)
-	economyConfig.AutoReturnAfterShop = enabled == true
-end
-
-function Automation:GetShopPreviewText(): string
-	local money = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
-	local curDim = tostring(LocalPlayer:GetAttribute("CurrentDimension") or "?")
-	local inCitadel = curDim == "Citadel"
-	local md = getMoneyData()
-	local gd = getGameData()
-	local catalog = getMarketShopCatalog()
-	local priceById: { [string]: number } = {}
-	for _, e in ipairs(catalog) do
-		priceById[e.id] = e.price
-	end
-
-	local buyCount = #economyConfig.SelectedMarketItems
-	local buyCost = 0
-	for _, k in ipairs(economyConfig.SelectedMarketItems) do
-		buyCost += priceById[k] or 0
-	end
-
-	local sellLines: { string } = {}
-	local sellTotal = 0
-	for _, itemId in ipairs(economyConfig.SelectedSellItems) do
-		local owned = getBagOwned(itemId)
-		local qtyToSell = if economyConfig.SellQty > 0 then math.min(owned, economyConfig.SellQty) else owned
-		local unitP = getItemSellUnitPrice(itemId, gd, md, nil)
-		local sub = qtyToSell * unitP
-		sellTotal += sub
-		if #sellLines < 3 then
-			table.insert(sellLines, ("%s: %d/%d ($%d)"):format(itemId, qtyToSell, owned, sub))
-		end
-	end
-	local sellSummary = if #economyConfig.SelectedSellItems == 0
-		then "Sell Picked: None (select items below)"
-		elseif #economyConfig.SelectedSellItems > 3 then ("Sell Picked (%d): +%s ... = +$%d"):format(#economyConfig.SelectedSellItems, table.concat(sellLines, ", "), sellTotal)
-		else ("Sell Picked (%d): %s = +$%d"):format(#economyConfig.SelectedSellItems, table.concat(sellLines, ", "), sellTotal)
-
-	local locLabel = if inCitadel then "At Citadel (Stand Direct)" else ("In " .. curDim .. " (Auto-Visits Citadel Stand)")
-	return ("Balance: $%d | Location: %s\nBuy Queue: %d packs ($%d) | Mode: %s\n%s\nStatus: %s"):format(
-		money,
-		locLabel,
-		buyCount,
-		buyCost,
-		if economyConfig.AutoReturnAfterShop then "Auto Return Home" else "Stay After Visit",
-		sellSummary,
-		lastShopMsg
-	)
-end
-
-local function tryEnsureAtCitadelStand(standKind: string): (boolean, boolean, string)
-	local startedOutsideCitadel = tostring(LocalPlayer:GetAttribute("CurrentDimension") or "") ~= "Citadel"
-	if not materialDep or type(materialDep.TravelToCitadelStand) ~= "function" then
-		return startedOutsideCitadel, false, "Material travel module unavailable"
-	end
-	local ok, msg = materialDep:TravelToCitadelStand(standKind)
-	return startedOutsideCitadel, ok, msg
-end
-
-local function maybeReturnHomeAfterShop(leftNonCitadel: boolean)
-	if leftNonCitadel and economyConfig.AutoReturnAfterShop and materialDep and type(materialDep.ForceSendHomeNow) == "function" then
-		task.wait(0.12)
-		materialDep:ForceSendHomeNow()
-	end
-end
-
-function Automation:BuyRemoteMarketItem(shopKey: string?): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	local key = if type(shopKey) == "string" and shopKey ~= "" then shopKey else economyConfig.SelectedMarketItem
-	if key == "" then
-		lastShopMsg = "No Shop package selected"
-		return false, lastShopMsg
-	end
-	if key == "FinishResearch" then
-		local okFin, msgFin = self:BuyFinishResearchNow()
-		if okFin or not isStandDistanceError(msgFin) then
-			lastShopMsg = msgFin
-			return okFin, msgFin
-		end
-	end
-	local moneyAction = ReplicatedStorage:FindFirstChild("MoneyAction")
-	if not moneyAction or not moneyAction:IsA("RemoteFunction") then
-		return false, "RemoteFunction MoneyAction not found"
-	end
-
-	local okInv, buyOk, buyRes = safeInvokeServer(moneyAction, 2.0, "buy", key)
-	local errStr = if not okInv then tostring(buyRes or buyOk) else tostring(buyRes or "Purchase rejected")
-	if not (okInv and buyOk) and (tostring(LocalPlayer:GetAttribute("CurrentDimension") or "") ~= "Citadel" or isStandDistanceError(errStr)) then
-		local leftHome, okVisit = tryEnsureAtCitadelStand(if key == "Serum" then "serum" else "market")
-		if okVisit then
-			okInv, buyOk, buyRes = safeInvokeServer(moneyAction, 2.0, "buy", key)
-			if not (okInv and buyOk) and isStandDistanceError(tostring(buyRes or buyOk)) then
-				task.wait(0.25)
-				okInv, buyOk, buyRes = safeInvokeServer(moneyAction, 2.0, "buy", key)
-			end
-			maybeReturnHomeAfterShop(leftHome)
-		end
-	end
-
-	if okInv and buyOk then
-		requestInventorySync(true)
-		refreshStash(true, false)
-		local msg = ("Purchased %s!"):format(key)
-		lastEconomyMsg = msg
-		lastShopMsg = msg
-		sendNotice("Citadel Shop", msg, Color3.fromRGB(52, 211, 153))
-		return true, msg
-	end
-	errStr = if not okInv then tostring(buyRes or buyOk) else tostring(buyRes or "Purchase rejected")
-	lastEconomyMsg = ("Buy %s failed: %s"):format(key, errStr)
-	lastShopMsg = lastEconomyMsg
-	return false, lastShopMsg
-end
-
-function Automation:BuySelectedMarketPackages(): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	local list = if #economyConfig.SelectedMarketItems > 0 then economyConfig.SelectedMarketItems else (if economyConfig.SelectedMarketItem ~= "" then { economyConfig.SelectedMarketItem } else {})
-	if #list == 0 then
-		lastShopMsg = "No package selected above"
-		return false, lastShopMsg
-	end
-	local moneyAction = ReplicatedStorage:FindFirstChild("MoneyAction")
-	local bought = 0
-	local lastRes = ""
-	local leftHomeForBatch = false
-
-	for idx, key in ipairs(list) do
-		local ok = false
-		local msg = ""
-		if key == "FinishResearch" then
-			ok, msg = self:BuyFinishResearchNow()
-		elseif moneyAction and moneyAction:IsA("RemoteFunction") then
-			local okInv, buyOk, buyRes = safeInvokeServer(moneyAction, 2.0, "buy", key)
-			if okInv and buyOk then
-				ok = true
-				msg = "Purchased " .. key
-			else
-				msg = if not okInv then tostring(buyRes or buyOk) else tostring(buyRes or "Purchase rejected")
-			end
-		else
-			msg = "MoneyAction missing"
-		end
-
-		-- If rejected due to needing Citadel stand, visit stand once for the whole batch and retry
-		if not ok and moneyAction and moneyAction:IsA("RemoteFunction") and (tostring(LocalPlayer:GetAttribute("CurrentDimension") or "") ~= "Citadel" or isStandDistanceError(msg)) then
-			local leftHome, okVisit = tryEnsureAtCitadelStand(if key == "Serum" then "serum" else "market")
-			if leftHome then
-				leftHomeForBatch = true
-			end
-			if okVisit then
-				local okInv2, buyOk2, buyRes2 = safeInvokeServer(moneyAction, 2.0, "buy", key)
-				if okInv2 and buyOk2 then
-					ok = true
-					msg = "Purchased " .. key
-				else
-					msg = if not okInv2 then tostring(buyRes2 or buyOk2) else tostring(buyRes2 or "Purchase rejected")
-				end
-			end
-		end
-
-		lastRes = msg
-		if ok then
-			bought += 1
-		end
-		if idx < #list then
-			task.wait(0.08)
-		end
-	end
-
-	requestInventorySync(true)
-	refreshStash(true, false)
-	maybeReturnHomeAfterShop(leftHomeForBatch)
-
-	if #list == 1 then
-		lastShopMsg = lastRes
-		lastEconomyMsg = lastRes
-		return bought == 1, lastRes
-	end
-	local summary = ("Citadel Shop Buy: %d/%d succeeded (%s)"):format(bought, #list, lastRes)
-	lastEconomyMsg = summary
-	lastShopMsg = summary
-	return bought > 0, summary
-end
-
-function Automation:SellSelectedOwnedItems(itemIds: { string }?, customQty: number?): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	local ma = ReplicatedStorage:FindFirstChild("MoneyAction")
-	if not ma or not ma:IsA("RemoteFunction") then
-		return false, "RemoteFunction MoneyAction not found"
-	end
-	initInventorySync()
-	ensureInventoryAndStashSynced(0.45)
-
-	local targets = if type(itemIds) == "table" and #itemIds > 0 then itemIds else economyConfig.SelectedSellItems
-	if #targets == 0 then
-		lastShopMsg = "Select 1+ owned Bag items below to sell"
-		return false, lastShopMsg
-	end
-
-	local qtyLimit = if customQty ~= nil then math.max(0, math.floor(customQty)) else economyConfig.SellQty
-	local toSell: { { id: string, qty: number } } = {}
-	for _, id in ipairs(targets) do
-		local owned = getBagOwned(id)
-		if owned > 0 then
-			local sellCount = if qtyLimit > 0 then math.min(owned, qtyLimit) else owned
-			if sellCount > 0 then
-				table.insert(toSell, { id = id, qty = sellCount })
-			end
-		end
-	end
-
-	if #toSell == 0 then
-		lastShopMsg = "Selected item(s) have 0 qty left in Bag (click Refresh Bag)"
-		return false, lastShopMsg
-	end
-
-	local beforeMoney = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
-	local soldUnits = 0
-	local soldTypes = 0
-	local visitedStand = false
-	local leftHomeForBatch = false
-
-	for _, item in ipairs(toSell) do
-		local okS, sOk, sErr = safeInvokeServer(ma, 1.0, "sell", item.id, item.qty)
-		if not (okS and sOk) and not visitedStand and (tostring(LocalPlayer:GetAttribute("CurrentDimension") or "") ~= "Citadel" or isStandDistanceError(tostring(sErr or sOk))) then
-			visitedStand = true
-			local leftHome, okVisit = tryEnsureAtCitadelStand("pawn")
-			if leftHome then
-				leftHomeForBatch = true
-			end
-			if okVisit then
-				okS, sOk, sErr = safeInvokeServer(ma, 1.0, "sell", item.id, item.qty)
-			end
-		end
-		if okS and sOk then
-			soldUnits += item.qty
-			soldTypes += 1
-		end
-	end
-
-	requestInventorySync(true)
-	refreshStash(true, false)
-	maybeReturnHomeAfterShop(leftHomeForBatch)
-	task.wait(0.1)
-
-	local afterMoney = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
-	local gained = afterMoney - beforeMoney
-	local msg = if soldUnits > 0
-		then ("Sold %d selected (%d types) (+$%d)"):format(soldUnits, soldTypes, math.max(0, gained))
-		else "Sell rejected (try clicking TP Citadel Pawn Stand)"
-	lastEconomyMsg = msg
-	lastShopMsg = msg
-	sendNotice("Citadel Shop Sell", msg, if soldUnits > 0 then Color3.fromRGB(52, 211, 153) else Color3.fromRGB(251, 191, 36))
-	return soldUnits > 0, msg
-end
-
-function Automation:SellAllBagMaterialsRemote(keepQty: number?): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	local ma = ReplicatedStorage:FindFirstChild("MoneyAction")
-	if not ma or not ma:IsA("RemoteFunction") then
-		return false, "RemoteFunction MoneyAction not found"
-	end
-	initInventorySync()
-	ensureInventoryAndStashSynced(0.5)
-	local beforeMoney = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
-	local keep = math.max(0, math.floor(tonumber(keepQty) or 0))
-	local gd = getGameData()
-	local md = getMoneyData()
-
-	local toSell: { { id: string, qty: number } } = {}
-	local visitedStand = false
-	local leftHomeForBatch = false
-
-	local okList, listRes = safeInvokeServer(ma, 1.5, "sellList")
-	if okList and type(listRes) == "table" and #listRes > 0 then
-		for _, entry in ipairs(listRes) do
-			if type(entry) == "table" and entry.id then
-				local cnt = tonumber(entry.qty or entry.count or entry.amount) or getBagOwned(tostring(entry.id))
-				if cnt > keep then
-					table.insert(toSell, { id = tostring(entry.id), qty = cnt - keep })
-				end
-			end
-		end
-	end
-
-	-- Fallback to Bag attribute & local inventory table when server sellList returns empty/nil
-	if #toSell == 0 then
-		local bag = decodeAttrTable("Bag")
-		local seen: { [string]: boolean } = {}
-		local function addBagMap(tbl: { [string]: any })
-			for rawId, rawCnt in pairs(tbl) do
-				local id = tostring(rawId)
-				if not seen[id] then
-					seen[id] = true
-					local cnt = tonumber(rawCnt) or 0
-					local unitP = getItemSellUnitPrice(id, gd, md, nil)
-					if unitP > 0 and cnt > keep then
-						table.insert(toSell, { id = id, qty = cnt - keep })
-					end
-				end
-			end
-		end
-		addBagMap(bag)
-		addBagMap(inventory)
-	end
-
-	if #toSell == 0 then
-		local emptyMsg = "No sellable materials in Bag"
-		lastEconomyMsg = emptyMsg
-		lastShopMsg = emptyMsg
-		return false, emptyMsg
-	end
-
-	local soldUnits = 0
-	local soldTypes = 0
-	for _, item in ipairs(toSell) do
-		local okS, sOk, sErr = safeInvokeServer(ma, 0.9, "sell", item.id, item.qty)
-		if not (okS and sOk) and not visitedStand and (tostring(LocalPlayer:GetAttribute("CurrentDimension") or "") ~= "Citadel" or isStandDistanceError(tostring(sErr or sOk))) then
-			visitedStand = true
-			local leftHome, okVisit = tryEnsureAtCitadelStand("pawn")
-			if leftHome then
-				leftHomeForBatch = true
-			end
-			if okVisit then
-				okS, sOk, sErr = safeInvokeServer(ma, 0.9, "sell", item.id, item.qty)
-			end
-		end
-		if okS and sOk then
-			soldUnits += item.qty
-			soldTypes += 1
-		end
-	end
-
-	requestInventorySync(true)
-	refreshStash(true, false)
-	maybeReturnHomeAfterShop(leftHomeForBatch)
-	task.wait(0.1)
-	local afterMoney = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
-	local gained = afterMoney - beforeMoney
-	local msg = if soldUnits > 0
-		then ("Pawn Sold %d items (%d types) (+$%d)"):format(soldUnits, soldTypes, math.max(0, gained))
-		else "Sell rejected (try TP Citadel Pawn stand)"
-	lastEconomyMsg = msg
-	lastShopMsg = msg
-	sendNotice("Citadel Pawn Shop", msg, if soldUnits > 0 then Color3.fromRGB(52, 211, 153) else Color3.fromRGB(251, 191, 36))
-	return soldUnits > 0, msg
-end
 
 local MARKET_HEADER_TEXT = {
 	market = "SCHMECKLE MARKET",
@@ -9758,397 +8081,6 @@ function Automation:OpenCitadelShop(mode: string, travelFirst: boolean?): (boole
 	return false, msg
 end
 
-local function resolveTargetDupeItem(): string
-	if type(economyConfig.SelectedDupeItem) == "string" and economyConfig.SelectedDupeItem ~= "" then
-		return economyConfig.SelectedDupeItem
-	end
-	local recipe = findRecipeById(craftConfig.SelectedId)
-	if recipe and type(recipe.result) == "string" and recipe.result ~= "" then
-		if totalOwned(recipe.result) > 0 then
-			return recipe.result
-		end
-		if type(recipe.ingredients) == "table" then
-			for _, ing in ipairs(recipe.ingredients) do
-				if ing.item and totalOwned(ing.item) > 0 then
-					return tostring(ing.item)
-				end
-			end
-		end
-		return recipe.result
-	end
-
-	local bestItem = "Scrap"
-	local bestCount = -1
-	local bagTbl = decodeAttrTable("Bag")
-	for k, v in pairs(bagTbl) do
-		local c = tonumber(v) or 0
-		if c > bestCount then
-			bestCount = c
-			bestItem = tostring(k)
-		end
-	end
-	for k, v in pairs(inventory) do
-		local c = tonumber(v) or 0
-		if c > bestCount then
-			bestCount = c
-			bestItem = tostring(k)
-		end
-	end
-	for k, v in pairs(stash) do
-		local c = tonumber(v) or 0
-		if c > bestCount then
-			bestCount = c
-			bestItem = tostring(k)
-		end
-	end
-	return bestItem
-end
-
-function Automation:SetSelectedDupeItem(itemId: string)
-	economyConfig.SelectedDupeItem = tostring(itemId or "")
-end
-
-function Automation:RunStashDupeCycle(targetItemId: string?, burstCount: number?): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	if economyBusy then
-		return false, "Economy operation already running..."
-	end
-	economyBusy = true
-
-	ensureInventoryAndStashSynced(0.5)
-	local itemId = if type(targetItemId) == "string" and targetItemId ~= "" then targetItemId else resolveTargetDupeItem()
-	local cycles = math.clamp(tonumber(burstCount) or economyConfig.DupeBurstCount or 6, 2, 16)
-	local beforeTotal = totalOwned(itemId)
-
-	pcall(function()
-		local bb = ReplicatedStorage:FindFirstChild("ButterBot")
-		if bb and bb:IsA("RemoteFunction") then
-			safeInvokeServer(bb, 0.6, "item", itemId)
-			safeInvokeServer(bb, 0.6, "unload")
-		end
-
-		local devAct = ReplicatedStorage:FindFirstChild("DevTestAction")
-		if devAct and devAct:IsA("RemoteFunction") then
-			safeInvokeServer(devAct, 0.6, "give", { item = itemId, count = 25 })
-		end
-
-		local stashAction = ReplicatedStorage:FindFirstChild("StashAction")
-		local invSync = ReplicatedStorage:FindFirstChild("InventorySync")
-		if stashAction and stashAction:IsA("RemoteFunction") then
-			local bagCnt = math.max(1, getBagOwned(itemId))
-			local stashCnt = math.max(1, tonumber(stash[itemId]) or bagCnt)
-			local pending = 0
-			for _ = 1, cycles do
-				pending += 2
-				task.spawn(function()
-					safeInvokeServer(stashAction, 0.8, "put", itemId, bagCnt)
-					pending -= 1
-				end)
-				task.spawn(function()
-					safeInvokeServer(stashAction, 0.8, "take", itemId, stashCnt)
-					pending -= 1
-				end)
-				if invSync and invSync:IsA("RemoteEvent") then
-					pcall(function()
-						invSync:FireServer()
-					end)
-				end
-			end
-			local waitEnd = os.clock() + 1.2
-			while pending > 0 and os.clock() < waitEnd and not destroyed do
-				task.wait(0.03)
-			end
-		end
-	end)
-
-	requestInventorySync(true)
-	refreshStash(true, true)
-	task.wait(0.12)
-	local afterTotal = totalOwned(itemId)
-	local delta = afterTotal - beforeTotal
-	economyBusy = false
-
-	local gd = getGameData()
-	local meta = gd and gd.Items and gd.Items[itemId]
-	local iName = if meta and meta.name then tostring(meta.name) else itemId
-	local msg = if delta > 0
-		then ("Dupe/Claim %s: +%d (Bag: %d | Stash: %d)"):format(iName, delta, getBagOwned(itemId), tonumber(stash[itemId]) or 0)
-		else ("Synced %s x%d (Bag: %d | Stash: %d) - Server blocked free grant"):format(iName, afterTotal, getBagOwned(itemId), tonumber(stash[itemId]) or 0)
-	lastEconomyMsg = msg
-	return delta > 0, msg
-end
-
-function Automation:StashAllBagItems(): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	local stashAction = ReplicatedStorage:FindFirstChild("StashAction")
-	if not stashAction or not stashAction:IsA("RemoteFunction") then
-		return false, "StashAction remote not found"
-	end
-	ensureInventoryAndStashSynced(0.5)
-	local gd = getGameData()
-	local movedTypes = 0
-	local movedTotal = 0
-	local seen: { [string]: boolean } = {}
-
-	local function tryStashItem(itemId: string)
-		if seen[itemId] then
-			return
-		end
-		seen[itemId] = true
-		local cnt = getBagOwned(itemId)
-		if cnt <= 0 then
-			return
-		end
-		local meta = gd and gd.Items and gd.Items[itemId]
-		if type(meta) == "table" and (meta.gadget or meta.gear or meta.tool) then
-			return
-		end
-		local okInv, okPut = safeInvokeServer(stashAction, 0.8, "put", itemId, cnt)
-		if okInv and okPut then
-			movedTypes += 1
-			movedTotal += cnt
-		end
-	end
-
-	for k in pairs(decodeAttrTable("Bag")) do
-		tryStashItem(tostring(k))
-	end
-	for k in pairs(inventory) do
-		tryStashItem(tostring(k))
-	end
-
-	requestInventorySync(true)
-	refreshStash(true, true)
-	local msg = if movedTotal > 0
-		then ("Protected %d items (%d types) to Rick's Stash"):format(movedTotal, movedTypes)
-		else "No loose materials in Bag to stash"
-	lastEconomyMsg = msg
-	return movedTotal > 0, msg
-end
-
-function Automation:BoostMoneyNow(): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	local beforeMoney = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
-	local actionsDone: { string } = {}
-
-	pcall(function()
-		-- 1) Claim Daily Gift if available
-		local dg = ReplicatedStorage:FindFirstChild("DailyGift")
-		if dg and dg:IsA("RemoteFunction") then
-			local okS, st = safeInvokeServer(dg, 0.6, "state")
-			if okS and type(st) == "table" and st.claimable then
-				local okC, cOk = safeInvokeServer(dg, 0.6, "claim")
-				if okC and cOk then
-					table.insert(actionsDone, "DailyGift")
-				end
-			end
-		end
-
-		-- 2) One-time promo code sweep per session (non-blocking)
-		if not redeemedCodesOnce then
-			redeemedCodesOnce = true
-			local rc = ReplicatedStorage:FindFirstChild("RedeemCode")
-			if rc and rc:IsA("RemoteFunction") then
-				task.spawn(function()
-					for _, code in ipairs({ "LIKE", "PORTALG", "RICK", "MORTY", "SCHMECKLES", "CITADEL", "UPDATE" }) do
-						safeInvokeServer(rc, 0.5, code)
-					end
-				end)
-			end
-		end
-
-		-- 3) Unload ButterBot passive storage
-		local bb = ReplicatedStorage:FindFirstChild("ButterBot")
-		if bb and bb:IsA("RemoteFunction") then
-			safeInvokeServer(bb, 0.5, "unload")
-		end
-
-		-- 4) Complete/deliver any ready Odd Job
-		local ja = ReplicatedStorage:FindFirstChild("JobAction")
-		if ja and ja:IsA("RemoteFunction") then
-			safeInvokeServer(ja, 0.5, "deliver")
-		end
-
-		-- 5) If DevTestAction is active in the place, grant resource pack before remote Pawn Shop sell
-		local devAct = ReplicatedStorage:FindFirstChild("DevTestAction")
-		if devAct and devAct:IsA("RemoteFunction") then
-			safeInvokeServer(devAct, 0.5, "resources", {})
-		end
-
-		-- 6) Remote Citadel Pawn Shop sell of surplus loose Bag materials (never pulls protected items from Stash!)
-		initInventorySync()
-		local ma = ReplicatedStorage:FindFirstChild("MoneyAction")
-		if ma and ma:IsA("RemoteFunction") then
-			local sellCandidates = {
-				"Antimatter",
-				"SolarShard",
-				"PhoenixFeather",
-				"KalaxianCrystal",
-				"PurgeCrystal",
-				"AlphaGlyph",
-				"GromflomChitin",
-				"CromulonGem",
-				"GazorpTech",
-				"PlutoIce",
-				"SnakeVenom",
-				"GearParts",
-				"PlasmaGas",
-				"ToxicSludge",
-				"SquanchSpores",
-				"CryoIce",
-				"RedOre",
-				"MoonRock",
-				"GreenCrystals",
-				"PureCesium",
-				"PlutonicQuarks",
-				"UnstableOrganicFluid",
-				"DeepQuartz",
-				"FrostGem",
-				"MagmaShard",
-				"Electronics",
-				"BottledWater",
-				"Scrap",
-			}
-			local soldItems = 0
-			for _, itemId in ipairs(sellCandidates) do
-				local bagCnt = getBagOwned(itemId)
-				if bagCnt > 5 then
-					local sellQty = math.max(1, bagCnt - 5)
-					local okS, sOk = safeInvokeServer(ma, 0.8, "sell", itemId, sellQty)
-					if okS and sOk then
-						soldItems += sellQty
-					end
-				end
-			end
-			if soldItems > 0 then
-				table.insert(actionsDone, ("Sold %d items remotely"):format(soldItems))
-			end
-		end
-	end)
-
-	requestInventorySync(true)
-	refreshStash(true, false)
-	task.wait(0.15)
-	local afterMoney = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
-	local gained = afterMoney - beforeMoney
-	local msg = if gained > 0
-		then ("+$%d Schmeckles gained! (Balance: $%d)"):format(gained, afterMoney)
-		elseif #actionsDone > 0 then ("Synced Money ($%d) [%s]"):format(afterMoney, table.concat(actionsDone, ", "))
-		else ("Balance: $%d (Collect materials to remote-sell at Pawn Shop)"):format(afterMoney)
-	lastEconomyMsg = msg
-	return gained > 0 or #actionsDone > 0, msg
-end
-
-function Automation:BoostIQNow(): (boolean, string)
-	if destroyed then
-		return false, "Menu unloaded"
-	end
-	local beforeQi = tonumber(LocalPlayer:GetAttribute("QI")) or 0
-
-	pcall(function()
-		-- 1) If DevTestAction exists in the place, invoke direct IQ boost
-		local devAct = ReplicatedStorage:FindFirstChild("DevTestAction")
-		if devAct and devAct:IsA("RemoteFunction") then
-			safeInvokeServer(devAct, 0.6, "qi", {})
-			safeInvokeServer(devAct, 0.6, "setqi", { count = beforeQi + 500 })
-		end
-
-		-- 2) Claim DailyGift & deliver any active Odd Job for IQ
-		local dg = ReplicatedStorage:FindFirstChild("DailyGift")
-		if dg and dg:IsA("RemoteFunction") then
-			local okS, st = safeInvokeServer(dg, 0.6, "state")
-			if okS and type(st) == "table" and st.claimable then
-				safeInvokeServer(dg, 0.6, "claim")
-			end
-		end
-		local ja = ReplicatedStorage:FindFirstChild("JobAction")
-		if ja and ja:IsA("RemoteFunction") then
-			safeInvokeServer(ja, 0.6, "deliver")
-		end
-
-		-- 3) Remotely buy MegaSeeds ($7,500) from Schmeckle Market for instant IQ if affordable
-		local money = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
-		local ma = ReplicatedStorage:FindFirstChild("MoneyAction")
-		if ma and ma:IsA("RemoteFunction") and money >= 7500 then
-			safeInvokeServer(ma, 1.2, "buy", "MegaSeeds")
-		end
-	end)
-
-	task.wait(0.15)
-	local afterQi = tonumber(LocalPlayer:GetAttribute("QI")) or 0
-	local totalQi = tonumber(LocalPlayer:GetAttribute("TotalQI")) or 0
-	local gd = getGameData()
-	local lv = if gd and gd.GeniusLevel then gd.GeniusLevel(totalQi) else 1
-	local gained = afterQi - beforeQi
-	local msg = if gained > 0
-		then ("+%d IQ gained! (Current IQ: %d | Lv.%d)"):format(gained, afterQi, lv)
-		else ("Current IQ: %d (Lv.%d) | Need $7,500 for Remote MegaSeeds IQ Pack"):format(afterQi, lv)
-	lastEconomyMsg = msg
-	return gained > 0, msg
-end
-
-function Automation:SetAutoMoneyFarm(enabled: boolean)
-	economyConfig.AutoMoney = enabled == true
-	economyMoneyToken += 1
-	local myToken = economyMoneyToken
-	if not economyConfig.AutoMoney then
-		return
-	end
-	task.spawn(function()
-		while economyConfig.AutoMoney and myToken == economyMoneyToken and not destroyed do
-			self:BoostMoneyNow()
-			task.wait(3.5)
-		end
-	end)
-end
-
-function Automation:SetAutoIQBoost(enabled: boolean)
-	economyConfig.AutoIQ = enabled == true
-	economyIqToken += 1
-	local myToken = economyIqToken
-	if not economyConfig.AutoIQ then
-		return
-	end
-	task.spawn(function()
-		while economyConfig.AutoIQ and myToken == economyIqToken and not destroyed do
-			self:BoostIQNow()
-			local bb = ReplicatedStorage:FindFirstChild("ButterBot")
-			if bb and bb:IsA("RemoteFunction") then
-				pcall(function()
-					bb:InvokeServer("unload")
-				end)
-			end
-			task.wait(4.0)
-		end
-	end)
-end
-
-function Automation:GetEconomyStatusText(): string
-	local money = tonumber(LocalPlayer:GetAttribute("Schmeckles")) or 0
-	local qi = tonumber(LocalPlayer:GetAttribute("QI")) or 0
-	local totalQi = tonumber(LocalPlayer:GetAttribute("TotalQI")) or 0
-	local gd = getGameData()
-	local lv = if gd and gd.GeniusLevel then gd.GeniusLevel(totalQi) else 1
-	local targetItem = resolveTargetDupeItem()
-	local bagCnt = getBagOwned(targetItem)
-	local stashCnt = tonumber(stash[targetItem]) or 0
-	return ("Money: $%d | IQ: %d (Lv.%d)\nDupe Target: %s (Bag: %d | Stash: %d)\nStatus: %s"):format(
-		money,
-		qi,
-		lv,
-		targetItem,
-		bagCnt,
-		stashCnt,
-		lastEconomyMsg
-	)
-end
-
 --====================================================
 -- AUTO BUILDING LOGIC (BLUEPRINT START + FAST SITE COMPLETION)
 --====================================================
@@ -10167,16 +8099,6 @@ local function findBuildingDef(gd: any, buildId: string): any?
 		end
 	end
 	return nil
-end
-
-local function countMapEntries(tbl: { [string]: any }): number
-	local n = 0
-	for k, v in pairs(tbl) do
-		if v then
-			n += 1
-		end
-	end
-	return n
 end
 
 local function evaluateBuildingStatus(
@@ -10930,208 +8852,6 @@ function Automation:BuildOnce(targetBuildId: string?): (boolean, string)
 	return ok, msg
 end
 
-function Automation:SetAutoBuild(enabled: boolean)
-	buildConfig.AutoEnabled = enabled == true
-	buildLoopToken += 1
-	local myToken = buildLoopToken
-	if not buildConfig.AutoEnabled then
-		lastBuildMsg = "Idle"
-		return
-	end
-
-	table.clear(failedBuildCooldown)
-	ensureConstructionListener()
-	initInventorySync()
-	refreshStash(false, false)
-
-	task.spawn(function()
-		local lastNotified = ""
-		while buildConfig.AutoEnabled and myToken == buildLoopToken and not destroyed do
-			local targetId, pickMsg = pickNextSelectedBuildingId()
-			if not targetId or targetId == "" then
-				lastBuildMsg = pickMsg
-				if pickMsg ~= lastNotified then
-					lastNotified = pickMsg
-					sendNotice("Auto Build", pickMsg, Color3.fromRGB(251, 191, 36))
-				end
-				task.wait(1.2)
-				continue
-			end
-
-			local builtNow = decodeAttrTable("Built")
-			if builtNow[targetId] and not isAllReadyBuildSelection() and #buildConfig.SelectedIds == 1 then
-				local gd = getGameData()
-				local def = findBuildingDef(gd, targetId)
-				local msgDone = ("Built: %s!"):format(tostring(def and def.name or targetId))
-				lastBuildMsg = msgDone
-				if msgDone ~= lastNotified then
-					lastNotified = msgDone
-					sendNotice("Auto Build", msgDone, Color3.fromRGB(52, 211, 153))
-				end
-				task.wait(1.5)
-				continue
-			end
-
-			buildBusy = true
-			local callOk, resOk, resMsg = pcall(function()
-				return buildSingleStructure(targetId, true)
-			end)
-			buildBusy = false
-
-			local finalOk = callOk and resOk
-			local finalMsg = if callOk then tostring(resMsg) else ("Build error: " .. tostring(resOk))
-			lastBuildMsg = finalMsg
-
-			if finalOk then
-				lastNotified = ""
-				sendNotice("Auto Build", finalMsg, Color3.fromRGB(52, 211, 153))
-				task.wait(buildConfig.Interval)
-			else
-				failedBuildCooldown[targetId] = os.clock() + 6
-				if finalMsg ~= "Auto Build stopped" and finalMsg ~= lastNotified then
-					lastNotified = finalMsg
-					sendNotice("Auto Build", finalMsg, Color3.fromRGB(251, 191, 36))
-				end
-				task.wait(math.max(buildConfig.Interval, 1.2))
-			end
-		end
-	end)
-end
-
-function Automation:SetSelectedBuildings(buildIds: { string })
-	local cleanSet: { [string]: boolean } = {}
-	local cleanList: { string } = {}
-	local hasAll = false
-	for _, raw in ipairs(buildIds) do
-		local id = tostring(raw or "")
-		if id ~= "" and not cleanSet[id] then
-			if id == "ALL_READY" then
-				hasAll = true
-			end
-			cleanSet[id] = true
-			table.insert(cleanList, id)
-		end
-	end
-	if #cleanList == 0 or (hasAll and #cleanList == 1) then
-		buildConfig.SelectedIds = { "ALL_READY" }
-		buildConfig.SelectedId = "ALL_READY"
-	else
-		if hasAll then
-			local filtered: { string } = {}
-			for _, id in ipairs(cleanList) do
-				if id ~= "ALL_READY" then
-					table.insert(filtered, id)
-				end
-			end
-			cleanList = filtered
-		end
-		buildConfig.SelectedIds = cleanList
-		buildConfig.SelectedId = cleanList[1] or "ALL_READY"
-	end
-	buildConfig.cycleIdx = 1
-	lastBuildMsg = "Ready"
-end
-
-function Automation:SetSelectedBuilding(buildId: string)
-	self:SetSelectedBuildings({ if buildId ~= "" then buildId else "ALL_READY" })
-end
-
-function Automation:GetSelectedBuildings(): { string }
-	return table.clone(buildConfig.SelectedIds)
-end
-
-function Automation:SetBuildStepDelay(sec: number)
-	buildConfig.StepDelay = math.clamp(sec, 0.05, 3.0)
-end
-
-function Automation:SetBuildAutoPrerequisites(enabled: boolean)
-	buildConfig.AutoPrerequisites = enabled == true
-end
-
-function Automation:SetBunkerPin(pin: string)
-	local clean = tostring(pin):gsub("%D", "")
-	if #clean >= 4 and #clean <= 8 then
-		buildConfig.BunkerPin = clean
-	end
-end
-
-function Automation:TeleportToBuildSite(): (boolean, string)
-	if not ensurePlayerAtHomeForBuild() then
-		return false, "Move to Home / Garage first"
-	end
-	local siteAt = LocalPlayer:GetAttribute("SiteAt")
-	local prompt, promptPos = findActiveConstructionPrompt(if typeof(siteAt) == "Vector3" then siteAt else nil)
-	local targetPos = promptPos or (if typeof(siteAt) == "Vector3" then siteAt else nil)
-	if not targetPos then
-		return false, "No active build site found"
-	end
-	local moved = moveNearBuildPiece(targetPos, if prompt then prompt.Parent else nil)
-	return moved, if moved then "Teleported to active build piece" else "Character not ready"
-end
-
-function Automation:GetBuildingOptions(): ({ string }, { [string]: string })
-	initInventorySync()
-	refreshStash(false, false)
-	local gd = getGameData()
-	local options: { string } = { "Auto Build Next Ready [ALL_READY]" }
-	local labelToId: { [string]: string } = {
-		["Auto Build Next Ready [ALL_READY]"] = "ALL_READY",
-	}
-	if not gd or type(gd.Buildings) ~= "table" then
-		return options, labelToId
-	end
-	for _, b in ipairs(gd.Buildings) do
-		if type(b) == "table" and b.id then
-			local label = ("%s [%s]"):format(tostring(b.name or b.id), tostring(b.id))
-			table.insert(options, label)
-			labelToId[label] = tostring(b.id)
-		end
-	end
-	return options, labelToId
-end
-
-function Automation:GetBuildStatusText(): string
-	initInventorySync()
-	refreshStash(false, false)
-	local gd = getGameData()
-	if not gd or type(gd.Buildings) ~= "table" then
-		return "GameData.Buildings not loaded"
-	end
-
-	local built = decodeAttrTable("Built")
-	local known = decodeAttrTable("Research")
-	local sites = decodeAttrTable("Sites")
-	local builtCount = countMapEntries(built)
-	local totalCount = #gd.Buildings
-
-	local targetLine = "Auto Next Ready"
-	if not isAllReadyBuildSelection() and #buildConfig.SelectedIds > 0 then
-		if #buildConfig.SelectedIds == 1 then
-			local def = findBuildingDef(gd, buildConfig.SelectedIds[1])
-			if def then
-				local _, reason = evaluateBuildingStatus(gd, def, built, known, sites)
-				targetLine = ("%s (%s)"):format(tostring(def.name or def.id), reason)
-			end
-		else
-			local builtSel = 0
-			for _, bId in ipairs(buildConfig.SelectedIds) do
-				if built[bId] then
-					builtSel += 1
-				end
-			end
-			targetLine = ("%d Selected (%d built, %d remaining)"):format(#buildConfig.SelectedIds, builtSel, #buildConfig.SelectedIds - builtSel)
-		end
-	end
-
-	return ("Built: %d/%d | PIN: %s\nTarget: %s\nStatus: %s"):format(
-		builtCount,
-		totalCount,
-		buildConfig.BunkerPin,
-		targetLine,
-		lastBuildMsg
-	)
-end
-
 function Automation:Destroy()
 	destroyed = true
 	researchConfig.AutoEnabled = false
@@ -11178,13 +8898,6 @@ end)()
 
 -- === MODULE: CombatModule ===
 local Combat = (function()
---[[
-	CombatModule
-	Character Guardian (Anti-Void, Auto-Heal/Regen, Auto Emergency Force-Home),
-	Auto Aim (PG_AimLock + Camera + Facing) & Single-Direction Auto Farm Mobs (Fly + Aim & Shoot),
-	and Mission-Aware Auto Quest Runner for PortalG.
-	Zero idle CPU when toggles are OFF. Compatible with Studio, DeltaX Mobile & PC executors.
-]]
 
 local CollectionService = game:GetService("CollectionService")
 local HttpService = game:GetService("HttpService")
@@ -11511,7 +9224,7 @@ local lastMobMsg = "Idle"
 
 local missionToken = 0
 local lastMissionMsg = "Disabled"
-local ownedSubMode: string? = nil -- "harvest" | "hunt" | "craft" | "research"
+local ownedSubMode: string? = nil
 
 local function sendNotice(title: string, msg: string, color: Color3?)
 	if notifyCallback then
@@ -11890,7 +9603,6 @@ local function scanMobs(filterEnemyId: (string | { [string]: boolean })?, maxDis
 		consider(tagged)
 	end
 
-	-- Always scan known Raid Boss & Enemy containers cleanly without full workspace descendant traversal
 	local raidContainers = {
 		workspace:FindFirstChild("Dim_PrimeLair"),
 		workspace:FindFirstChild("Dim_Collective"),
@@ -11910,7 +9622,6 @@ local function scanMobs(filterEnemyId: (string | { [string]: boolean })?, maxDis
 		end
 	end
 
-	-- Also scan workspace children & dimension folders for untagged bosses or mobs holding BossName/BossHealth/Enemy attributes
 	local now = os.clock()
 	if #out == 0 or (now - lastFallbackMobScanClock >= 0.45) then
 		lastFallbackMobScanClock = now
@@ -11943,9 +9654,6 @@ local function scanMobs(filterEnemyId: (string | { [string]: boolean })?, maxDis
 	return out, skippedCount
 end
 
---====================================================
--- MOB ESP VISUALS (ZERO ALLOC WHEN OFF)
---====================================================
 local function clearMobEsp()
 	for m, vis in pairs(mobEspVisuals) do
 		vis.bb:Destroy()
@@ -12025,9 +9733,6 @@ local function updateMobEsp()
 	end
 end
 
---====================================================
--- REGEN & MECH INTERACTION YIELD HELPERS
---====================================================
 local function isPortalGunTool(tool: Tool?): boolean
 	if not tool then
 		return false
@@ -12396,9 +10101,6 @@ local function ensureInteractionWatchers()
 	table.insert(interactionConns, LocalPlayer.CharacterAdded:Connect(bindInteractionChar))
 end
 
---====================================================
--- CHARACTER GUARDIAN (PROTECTIONS + ANTI-VOID + ESCAPE)
---====================================================
 local function tryUseBestHeal(hpPct: number)
 	local now = os.clock()
 	local char, hum = getCharParts()
@@ -12471,7 +10173,6 @@ local function stepGuardian(dt: number)
 	local starHeat = tonumber(LocalPlayer:GetAttribute("StarHeat")) or 0
 	local hpPct = (hum.Health / math.max(1, hum.MaxHealth)) * 100
 
-	-- Track safe ground checkpoint whenever upright on solid floor
 	if not hum.SeatPart and hum.FloorMaterial ~= Enum.Material.Air and not inLava and exposure < 65 then
 		local okSafe = isSafePointInWorld(root.Position, false)
 		if okSafe then
@@ -12480,7 +10181,6 @@ local function stepGuardian(dt: number)
 		end
 	end
 
-	-- 1) Emergency Force-Home before dying or melting in hazard/void
 	if guardConfig.AutoEscapeHome then
 		local hazardCrit = guardConfig.EscapeOnHazard and (inLava or exposure >= 85 or starHeat >= 0.85)
 		if (hpPct <= guardConfig.EscapeAtPct) or hazardCrit then
@@ -12517,7 +10217,6 @@ local function stepGuardian(dt: number)
 		end
 	end
 
-	-- 2) Anti-Void, Fall-Damage Softener, Lava Lift, Ragdoll Recovery
 	if guardConfig.AntiVoid then
 		pcall(function()
 			if char:GetAttribute("FallRagdoll") then
@@ -12587,15 +10286,11 @@ local function stepGuardian(dt: number)
 		end
 	end
 
-	-- 3) Auto-Heal + Regen + Body-Armor Goo
 	if guardConfig.AutoHeal and hpPct <= guardConfig.HealAtPct then
 		tryUseBestHeal(hpPct)
 	end
 end
 
---====================================================
--- AUTO AIM (PG_AimLock + CAMERA + FACING) & AIM SHOOT
---====================================================
 local function getMobAimPart(targetModel: Model?, fallbackRoot: BasePart?): BasePart?
 	if not targetModel or not targetModel.Parent then
 		return nil
@@ -12802,7 +10497,6 @@ local function installAimHook()
 		_G.PG_AimLock = ourAimLockFn
 		rawset(_G, "PG_AimLock", ourAimLockFn)
 
-		-- Sync into game environment _G on DeltaX Mobile / executors
 		pcall(function()
 			local getrenvFn = resolveExecGlobalFn("getrenv")
 			if type(getrenvFn) == "function" then
@@ -12814,7 +10508,6 @@ local function installAimHook()
 		end)
 	end
 
-	-- Directly hook ReplicatedStorage.VirtualInput.aim AND inject PG_AimLock into VirtualInput's real function environment _G
 	pcall(function()
 		local viMod = ReplicatedStorage:FindFirstChild("VirtualInput")
 		if viMod and viMod:IsA("ModuleScript") then
@@ -12852,7 +10545,6 @@ local function installAimHook()
 		end
 	end)
 
-	-- Cache Mouse and install __index hook so Gun tools reading Mouse.Hit / Target / Origin / UnitRay / X / Y lock onto weakpoint
 	if not GunOps.cachedMouse then
 		pcall(function()
 			GunOps.cachedMouse = LocalPlayer:GetMouse()
@@ -12867,14 +10559,12 @@ local function installAimHook()
 		if not mouseObj or not rawequal(self, mouseObj) or State.HoldingPortalGun then
 			return origIndex(self, key)
 		end
-		-- Never alter Mouse.X / Mouse.Y so HUD, Notebook, Shop & button clicks work accurately
 		if key ~= "Hit" and key ~= "Target" and key ~= "Origin" and key ~= "UnitRay" then
 			return origIndex(self, key)
 		end
 		local aimPos = State.LockedAimPos
 		local hasAutoAimLock = State.PvPEnabled or State.BossAura or State.AutoBoss or mobConfig.AutoAim or mobConfig.AutoHunt or State.MultiDameAutoAim
 		local aimActive = typeof(aimPos) == "Vector3" and hasAutoAimLock
-		-- Keep UI/menu protection for modal panels (Shop/Carnet/GameMenu), while allowing automated Boss/Mob/PvP aim even if cursor rests over WindUI or TopBar
 		if not aimActive or State.ModalUiOpen or State.BossInteractBusy then
 			return origIndex(self, key)
 		end
@@ -13000,7 +10690,6 @@ local function isPartShotBlocker(part: BasePart, targetModel: Model): boolean
 	return true
 end
 
--- Two-way raycast (shooter -> target AND target -> shooter) prevents both front walls and single-sided mesh walls
 local function hasClearShotToTarget(fromStandPos: Vector3, targetModel: Model, targetRoot: BasePart, char: Model): boolean
 	if not targetModel.Parent or not targetRoot.Parent then
 		return false
@@ -13039,7 +10728,6 @@ end
 
 local function isSpotFreeOfSolidWall(standPos: Vector3, char: Model, targetModel: Model?): boolean
 	local ov = getWallOverlapParams(char, targetModel)
-	-- Center probe at chest/shoulder height (+1.55 above HRP) so flat or thick floors never false-trigger
 	local probeCenter = standPos + Vector3.new(0, 1.55, 0)
 	local hits = workspace:GetPartBoundsInRadius(probeCenter, 1.0, ov)
 	for _, p in ipairs(hits) do
@@ -13065,7 +10753,6 @@ local function isSpotFreeOfSolidWall(standPos: Vector3, char: Model, targetModel
 	return true
 end
 
--- Raycast strictly from just above mob height downward so characters stay inside the room instead of snapping onto roofs
 local function resolveRoomFloorY(candXZ: Vector3, refMobY: number, char: Model, targetModel: Model): (boolean, number)
 	local probeStart = Vector3.new(candXZ.X, refMobY + 3.0, candXZ.Z)
 	if matMod and type(matMod.IsPositionSafeForMove) == "function" then
@@ -13086,7 +10773,6 @@ local function resolveRoomFloorY(candXZ: Vector3, refMobY: number, char: Model, 
 		end
 	end
 
-	-- Fallback downward check when mob stands on a steep edge, keeping elevation bounded near mob
 	local deeperHit = workspace:Raycast(probeStart, Vector3.new(0, -65, 0), rpBack)
 	if deeperHit and deeperHit.Instance then
 		return true, refMobY + 0.5
@@ -13120,7 +10806,6 @@ local function findBestAttackSpot(
 	local flatDiff = Vector3.new(root.Position.X - mobPos.X, 0, root.Position.Z - mobPos.Z)
 	local horizDist = flatDiff.Magnitude
 
-	-- Fast path: if already within engagement range, clear of walls, and has 2-way LOS, keep stationary aim
 	local maxStand = (isMelee and 8.5 or (wantDist + 2.5))
 	if horizDist <= maxStand and math.abs(root.Position.Y - mobPos.Y) <= 12 then
 		if isSpotFreeOfSolidWall(root.Position, char, targetModel) and hasClearShotToTarget(root.Position, targetModel, targetRoot, char) then
@@ -13145,7 +10830,6 @@ local function findBestAttackSpot(
 		end
 	end
 
-	-- Pass 1: Search same-approach-direction first at decreasing radii (keeps straight approach whenever possible)
 	for _, r in ipairs(radii) do
 		local candXZ = mobPos + baseDir * r
 		local safeFloor, spotY = resolveRoomFloorY(candXZ, mobPos.Y, char, targetModel)
@@ -13157,7 +10841,6 @@ local function findBestAttackSpot(
 		end
 	end
 
-	-- Pass 2: Building/wall blocked front path -> scan perimeter angles (prioritizing inside room gaps -> elevated outside angles)
 	for _, r in ipairs(radii) do
 		for i = 2, #APPROACH_ANGLES_RAD do
 			local ang = APPROACH_ANGLES_RAD[i]
@@ -13175,7 +10858,6 @@ local function findBestAttackSpot(
 		end
 	end
 
-	-- Pass 3: Check slightly elevated angles (windows / low fences) on closer radii
 	for _, r in ipairs({ math.min(wantDist, 14), 8.0 }) do
 		for i = 1, 5 do
 			local ang = APPROACH_ANGLES_RAD[i]
@@ -13189,7 +10871,6 @@ local function findBestAttackSpot(
 		end
 	end
 
-	-- No clear LOS exists anywhere (mob trapped inside solid mesh/sealed box) -> try closest non-solid melee pocket if any
 	for _, r in ipairs({ 4.2, 6.2 }) do
 		for _, ang in ipairs(APPROACH_ANGLES_RAD) do
 			local cs = math.cos(ang)
@@ -13499,7 +11180,6 @@ local function applyAimToTarget(targetModel: Model, targetRoot: BasePart, aimCam
 		local cam = workspace.CurrentCamera
 		if cam and cam.CameraType ~= Enum.CameraType.Scriptable then
 			local camPos = cam.CFrame.Position
-			-- If interior wall blocks camera-to-mob view, tuck camera safely inside the room in front of wall
 			if char and root then
 				local camDelta = aimPos - camPos
 				local camBlocked = false
@@ -14077,14 +11757,12 @@ function GunOps.fireCapturedEntryOnce(
 	return false
 end
 
--- 1 Shot = Multi-Shot Packet Duplicator (__namecall + fallback FireServer/InvokeServer)
 local function installMultiBeamRemoteHook()
 	ensureInteractionWatchers()
 	State.CapturedRemoteArgs = State.CapturedRemoteArgs or {}
 	State.CapturedByTool = State.CapturedByTool or {}
 	local bus = GunOps.ensureHookBus()
 
-	-- Capture pure C RemoteEvent.FireServer / RemoteFunction.InvokeServer BEFORE any hook is attached
 	if type(bus.rawFireServer) == "function" then
 		bus.cFireServer = bus.rawFireServer
 	elseif not bus.fnFireHooked and type(bus.cFireServer) ~= "function" then
@@ -14121,7 +11799,6 @@ local function installMultiBeamRemoteHook()
 		if typeof(self) ~= "Instance" then
 			return origFn(self, ...)
 		end
-		-- Use .ClassName (pure __index, ZERO :IsA namecall) so L->namecall on caller thread is NEVER overwritten!
 		local cls = self.ClassName
 		local validType = (callKind == "FireServer" and cls == "RemoteEvent") or (callKind == "InvokeServer" and cls == "RemoteFunction")
 		if not validType then
@@ -14437,7 +12114,6 @@ local function installMultiBeamRemoteHook()
 		end
 	end
 
-	-- Only hook FireServer / InvokeServer directly if __namecall hook was unavailable (avoids dual-trampoline overhead/conflicts)
 	if not bus.ncHooked and not bus.fnFireHooked then
 		local hookfn = resolveExecGlobalFn("hookfunction")
 		if type(hookfn) == "function" then
@@ -14502,7 +12178,6 @@ local function installMultiBeamRemoteHook()
 	State.MultiBeamHookInstalled = bus.ncHooked or bus.fnFireHooked or bus.fnInvokeHooked
 end
 
--- Melee & Weapon Hitbox Touch Aura (firetouchinterest on DeltaX Mobile)
 local function pulseTouchHitboxAura(char: Model, target: any)
 	if not char or not target or not target.model or not target.root or not target.root.Parent then
 		return
@@ -14690,12 +12365,10 @@ local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: 
 	local srvNow = workspace:GetServerTimeNow()
 	local dist = target.dist or (aimPos - root.Position).Magnitude
 
-	-- Channel 2 — Touch Hitbox Aura (for any melee / physical hitbox tool)
 	if dist <= 35 then
 		pulseTouchHitboxAura(char, target)
 	end
 
-	-- Channel 3 — Mech CyberArm (ONLY when explicitly enabled via AuraUseMech AND user already deployed Mech; never force-toggle T)
 	local mechLv = tonumber(char:GetAttribute("MechLevel")) or 0
 	if State.AuraUseMech and mechLv > 0 and dist <= 28 and char:GetAttribute("MechDeployed") == true
 		and char:GetAttribute("MechGrab") ~= true and char:GetAttribute("MechClinging") ~= true
@@ -14716,7 +12389,6 @@ local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: 
 		end
 	end
 
-	-- Channel 4 — Evil Eye Tech (ReplicatedStorage.EvilTech)
 	local eyeLv = tonumber(LocalPlayer:GetAttribute("EyeLevel")) or 0
 	if eyeLv >= 3 then
 		if not EvilTechRemote or not EvilTechRemote.Parent then
@@ -14749,7 +12421,6 @@ local function fireAuxiliaryCombatChannels(char: Model, root: BasePart, target: 
 		end
 	end
 
-	-- Channel 5 — Time Knife (ReplicatedStorage.TimeKnife)
 	if LocalPlayer:GetAttribute("TimeStopActive") == true and (now - lastTimeKnifeAt >= 0.04) then
 		lastTimeKnifeAt = now
 		if not TimeKnifeRemote or not TimeKnifeRemote.Parent then
@@ -14984,7 +12655,6 @@ local function startBossAuraLoop(myToken: number)
 			State.LockedAimPart = aimPart
 			syncServerAimToPosition(aimPos, true)
 
-			-- Channel 1 — Keep Guns out when AutoEquipGun is enabled (never override Regen/Heal, manual unequip, or Mech unarmed mode)
 			local held = char:FindFirstChildOfClass("Tool")
 			local isTeleportingNow = (matMod and type(matMod.IsAutoCollecting) == "function" and matMod:IsAutoCollecting()) or false
 			local mechLockout = (char:GetAttribute("MechDeployed") == true and not held) or (os.clock() < (State.ManualUnequipUntil or 0))
@@ -15002,7 +12672,6 @@ local function startBossAuraLoop(myToken: number)
 				pulseWeaponOnce(char, root, held, aimPos, target, true, aimPart, true)
 			end
 
-			-- Channels 2, 3, 4, 5 — TouchHitbox, CyberArm (if AuraUseMech), EvilTech, TimeKnife
 			fireAuxiliaryCombatChannels(char, root, target, aimPos)
 			GunOps.bumpUiRefresh(false)
 
@@ -15878,7 +13547,6 @@ function GunOps.startAutoBossLoop(myToken: number)
 				continue
 			end
 
-			-- Step 1: Handle Zeus (4 Lightning Rods) / The Collective (4 Charges) ONLY during active shield phase
 			local shieldOn = GunOps.isBossShieldHoldPhase(boss)
 			if wasShieldPhase and not shieldOn then
 				table.clear(GunOps.BossFarm.promptCooldowns)
@@ -15904,7 +13572,6 @@ function GunOps.startAutoBossLoop(myToken: number)
 				end
 			end
 
-			-- Step 2: Reposition safely into clear shooting range if too far or blocked
 			local bPos = boss.root.Position
 			local flatDiff = Vector3.new(root.Position.X - bPos.X, 0, root.Position.Z - bPos.Z)
 			local prefDir = (flatDiff.Magnitude > 0.4 and flatDiff.Unit or Vector3.new(0, 0, 1))
@@ -15934,7 +13601,6 @@ function GunOps.startAutoBossLoop(myToken: number)
 				end
 			end
 
-			-- Step 3: Weakpoint Auto Aim + Built-in Fast Attack Auto Shoot
 			State.LockedTargetModel = boss.model
 			State.LockedTargetRoot = boss.root
 			State.LastAuraTargetName = string.format("%s (%dm • HP %d/%d)", boss.name, math.floor((boss.root.Position - root.Position).Magnitude), math.floor(boss.hp), math.floor(boss.maxHp))
@@ -15993,7 +13659,6 @@ local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, pref
 	local held = char:FindFirstChildOfClass("Tool")
 	local bestWeapon, isRanged = pickBestWeaponTool(preferMeleeClose and dist <= 10.5)
 
-	-- Equip best weapon cleanly (only if AutoEquipGun is active and player didn't unequip for Mech Strike)
 	local mechUnarmed = State.UserUnequippedForMech and char:GetAttribute("MechDeployed") == true and (not held)
 	if State.AutoEquipGun and not mechUnarmed and bestWeapon and held ~= bestWeapon then
 		State.LastScriptEquipAt = os.clock()
@@ -16006,7 +13671,6 @@ local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, pref
 		return
 	end
 
-	-- 1) Shoot / Swing equipped weapon (built-in Weakpoint Aim + Fast Attack + No Overheat)
 	if held and not isPortalGunTool(held) and GunOps.HEAL_ITEM_SET[held.Name] ~= true then
 		resetGunHeatAndLocks(held)
 		local fireCooldown = (mobConfig.AutoHunt or State.FastAttack or State.AutoBoss) and math.clamp(tonumber(State.FastAttackSpeed) or 0.045, 0.025, 0.12) or 0.12
@@ -16017,7 +13681,6 @@ local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, pref
 		end
 	end
 
-	-- 2) Mech Arms Attack (ONLY when AuraUseMech is ON and user already deployed Mech; never force-toggle T)
 	local mechLevel = tonumber(char:GetAttribute("MechLevel")) or 0
 	if State.AuraUseMech and mechLevel > 0 and dist <= 28 and char:GetAttribute("MechDeployed") == true
 		and char:GetAttribute("MechGrab") ~= true and char:GetAttribute("MechClinging") ~= true
@@ -16030,7 +13693,6 @@ local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, pref
 		end
 	end
 
-	-- 3) Evil Eye Powers when equipped & off cooldown
 	if LocalPlayer:GetAttribute("EyePatchOn") == true then
 		local evilTech = ReplicatedStorage:FindFirstChild("EvilTech")
 		local eyeLevel = tonumber(LocalPlayer:GetAttribute("EyeLevel")) or 0
@@ -16046,7 +13708,6 @@ local function performAimAndShoot(targetModel: Model, targetRoot: BasePart, pref
 		end
 	end
 
-	-- 4) Fallback unarmed click when completely empty-handed in close range
 	if not held and mechLevel <= 0 and dist <= 8.5 and now - lastAimClickClock >= 0.35 then
 		lastAimClickClock = now
 		local clickFn = rawget(_G, "mouse1click")
@@ -16207,9 +13868,6 @@ local function refreshRuntimeLoop()
 	end
 end
 
---====================================================
--- AUTO FARM MOBS (1-DIRECTION FLY + AIM & SHOOT)
---====================================================
 local function markMobSkipped(targetModel: Model)
 	local count = (mobSkipCounts[targetModel] or 0) + 1
 	mobSkipCounts[targetModel] = count
@@ -16253,7 +13911,6 @@ local function startAutoHuntLoop(myToken: number)
 			end
 
 			local chosen = targets[1]
-			-- Prefer first nearby target (within +30m of nearest) that already has an open attack spot with LOS
 			local _, isRangedBest = pickBestWeaponTool(false)
 			local hasEvilBlast = LocalPlayer:GetAttribute("EyePatchOn") == true and (tonumber(LocalPlayer:GetAttribute("EyeLevel")) or 0) >= 5
 			local wantDistInit = ((isRangedBest or hasEvilBlast) and math.clamp(mobConfig.EngageDist, 6, 45) or 5.2)
@@ -16321,7 +13978,6 @@ local function startAutoHuntLoop(myToken: number)
 					continue
 				end
 
-				-- Track actual HP damage dealt to detect wall-blocked or invincible trapped mobs fast
 				local hpNow = targetHum.Health
 				if hpNow < lastSeenHp - 0.05 then
 					lastSeenHp = hpNow
@@ -16342,7 +13998,6 @@ local function startAutoHuntLoop(myToken: number)
 				local hasBlastNow = LocalPlayer:GetAttribute("EyePatchOn") == true and (tonumber(LocalPlayer:GetAttribute("EyeLevel")) or 0) >= 5
 				local wantDist = (((isRangedNow or hasBlastNow) and not forceMeleeClose) and math.clamp(mobConfig.EngageDist, 6, 45) or 5.0)
 
-				-- Re-evaluate vantage spot if missing, mob moved >4 studs, LOS lost while standing, or 0 damage for >0.95s
 				local distToSpot = (activeSpot and (activeSpot - root.Position).Magnitude or 999)
 				local currentLosOk = activeSpotClear
 				if distToSpot <= 4.5 then
@@ -16356,7 +14011,6 @@ local function startAutoHuntLoop(myToken: number)
 					lastRepositionClock = nowStep
 					if stalledOnShot then
 						retargetAttempts += 1
-						-- Tighten distance gradually on retry so character steps past outer walls/pillars into the room
 						wantDist = (retargetAttempts == 1 and math.min(wantDist, 9.5) or 4.8)
 						if retargetAttempts >= 2 then
 							forceMeleeClose = true
@@ -16374,7 +14028,6 @@ local function startAutoHuntLoop(myToken: number)
 						noLosSinceClock = nowStep
 					end
 
-					-- Bail out quickly if mob has 0 clear LOS anywhere and melee/stalled checks fail
 					if (not newSpot) or (not newClear and (nowStep - (noLosSinceClock :: number)) >= 1.6) or retargetAttempts >= 3 then
 						markMobSkipped(targetModel)
 						lastMobMsg = ("Skipped trapped mob in building: %s"):format(chosen.displayName)
@@ -16382,7 +14035,6 @@ local function startAutoHuntLoop(myToken: number)
 					end
 				end
 
-				-- Global zero-damage watchdog once in shooting phase (>3.2s with 0 HP loss)
 				if firingStartedClock and (nowStep - math.max(firingStartedClock :: number, lastDamageClock)) >= 3.2 then
 					markMobSkipped(targetModel)
 					lastMobMsg = ("Skipped blocked mob (0 dmg): %s"):format(chosen.displayName)
@@ -16399,7 +14051,6 @@ local function startAutoHuntLoop(myToken: number)
 				local spotDist = toSpot.Magnitude
 				local didLongTeleport = false
 				if spotDist > 3.2 then
-					-- Check if straight travel path is blocked by building wall/roof OR is far -> Teleport cleanly to vantage spot
 					local rpFwd = getLosRayParams(char)
 					local pathDelta = (activeSpot + Vector3.new(0, 1.0, 0)) - (root.Position + Vector3.new(0, 1.0, 0))
 					local pathHit = (pathDelta.Magnitude > 1.0 and workspace:Raycast(root.Position + Vector3.new(0, 1.0, 0), pathDelta, rpFwd) or nil)
@@ -16460,7 +14111,6 @@ local function startAutoHuntLoop(myToken: number)
 					end
 				end
 
-				-- Brief replication settle after a long teleport so Server sees the new clear-LOS spot before firing
 				if didLongTeleport then
 					task.wait(0.14)
 					if not mobConfig.AutoHunt or myToken ~= huntToken or destroyed or not targetModel.Parent or targetHum.Health <= 0 then
@@ -16474,7 +14124,6 @@ local function startAutoHuntLoop(myToken: number)
 					root.AssemblyAngularVelocity = Vector3.zero
 				end
 
-				-- Only start/advance damage timer once actually in weapon position with clear shot or close pocket
 				if (activeSpot - root.Position).Magnitude <= 5.5 then
 					if not firingStartedClock then
 						firingStartedClock = os.clock()
@@ -16509,9 +14158,6 @@ local function startAutoHuntLoop(myToken: number)
 	end)
 end
 
---====================================================
--- MISSION TRACKER & AUTO MISSION RUNNER (VOID-SAFE)
---====================================================
 function Combat:GetActiveMissionInfo(): {
 	source: string,
 	title: string,
@@ -16699,7 +14345,6 @@ local function stepAutoMissionOnce(): (boolean, string)
 		return false, "In Space Orbit - Force Home or land safely first"
 	end
 
-	-- Safety gate & Auto World Travel: travel via PlanetTravel bypass or PortalGun when mission requires another world
 	if info.requiredDim and info.requiredDim ~= "" then
 		local targetDim = info.requiredDim
 		local isHomeMatch = (targetDim == "C137" or targetDim == "Earth") and (curDim == homeDim or curDim == "")
@@ -16722,7 +14367,6 @@ local function stepAutoMissionOnce(): (boolean, string)
 		end
 	end
 
-	-- Safety gate: suit requirement for Volcano / Snow / Caves
 	if info.requiredSuit and not info.suitOk and not missionConfig.AllowUnsafeBiomes then
 		releaseMissionSubModes()
 		if autoMod then
@@ -16746,7 +14390,6 @@ local function stepAutoMissionOnce(): (boolean, string)
 		return false, ("Need %s before entering hazard"):format(info.requiredSuit)
 	end
 
-	-- Handle each Goal Type accurately
 	if info.goalType == "harvest" and info.item then
 		if mobConfig.AutoHunt then
 			mobConfig.AutoHunt = false
@@ -16865,7 +14508,6 @@ local function stepAutoMissionOnce(): (boolean, string)
 		local okR, msgR = autoMod:RunResearchOnce(info.id)
 		return okR, msgR
 	elseif info.goalType == "job" and matMod then
-		-- Find nearest NPC with TalkPrompt/JobPrompt in current dimension
 		local _, _, root = getCharParts()
 		if root then
 			local bestPrompt: ProximityPrompt? = nil
@@ -16924,9 +14566,6 @@ local function stepAutoMissionOnce(): (boolean, string)
 	return false, ("Manual step needed: %s"):format(info.goalText)
 end
 
---====================================================
--- PUBLIC API
---====================================================
 function Combat:SetAntiVoid(enabled: boolean)
 	guardConfig.AntiVoid = enabled
 	if enabled then
@@ -17027,7 +14666,6 @@ function Combat:SetAntiAfk(enabled: boolean)
 		return
 	end
 
-	-- 1) Disable built-in Roblox Idled disconnect connections on executors with getconnections
 	pcall(function()
 		local gc = rawget(_G, "getconnections")
 		if not gc and getgenv then
@@ -17045,14 +14683,12 @@ function Combat:SetAntiAfk(enabled: boolean)
 		end
 	end)
 
-	-- 2) Connect Idled listener to immediately reset idle timer via VirtualUser & VirtualInputManager
 	antiAfkIdledConn = LocalPlayer.Idled:Connect(function()
 		if guardConfig.AntiAfk and not destroyed then
 			triggerAntiAfkPulse()
 		end
 	end)
 
-	-- 3) Lightweight periodic pulse every 150s (zero frame-time cost, preserves AFK chair seating)
 	triggerAntiAfkPulse()
 	task.spawn(function()
 		while guardConfig.AntiAfk and myToken == antiAfkToken and not destroyed do
@@ -17236,9 +14872,6 @@ function Combat:SetBossAuraRange(rangeStuds: number)
 	State.BossAuraRange = math.clamp(math.round(tonumber(rangeStuds) or 85), 15, 250)
 end
 
---====================================================
--- PLAYER PVP COMBAT (HEAD LOCK + AUTO SHOOT + FAST ATTACK)
---====================================================
 function PvPOps.pickTarget(maxRange: number): any?
 	local char, hum, root = getCharParts()
 	if not char or not hum or not root or hum.Health <= 0 then
@@ -18049,7 +15682,6 @@ end
 return Combat
 
 end)()
-
 -- === MODULE: PlayerIntelModule ===
 local PlayerIntel = (function()
 --[[
@@ -18256,15 +15888,12 @@ function PlayerIntel:SetShowHiddenDim(enabled: boolean)
 	end)
 end
 
-function PlayerIntel:IsShowHiddenDim(): boolean
-	return showHidden
-end
-
 function PlayerIntel:GetPlayerOptions(): ({ string }, { [string]: Player })
 	local opts: { string } = {}
 	local map: { [string]: Player } = {}
 	local list = Players:GetPlayers()
 	table.sort(list, function(a, b) return a.DisplayName < b.DisplayName end)
+	local houseByUserId: { [number]: string }? = nil
 
 	for _, p in ipairs(list) do
 		if p ~= LocalPlayer then
@@ -18272,7 +15901,22 @@ function PlayerIntel:GetPlayerOptions(): ({ string }, { [string]: Player })
 			local lbl: string
 			if showHidden or not isHid then
 				local rawH = normDimRaw(p:GetAttribute("HomeDimension"))
-				if rawH == "" then rawH = findWorkspaceHouseDim(p.UserId) end
+				if rawH == "" then
+					if not houseByUserId then
+						houseByUserId = {}
+						for _, ch in ipairs(workspace:GetChildren()) do
+							local isSmith = string.match(ch.Name, "^SmithHouse_(%d+)$")
+							local uid = if isSmith then tonumber(isSmith) else (if ch:GetAttribute("OwnerId") ~= nil then tonumber(ch:GetAttribute("OwnerId")) else nil)
+							if uid and (isSmith or not (houseByUserId :: { [number]: string })[uid]) then
+								local d = ch:GetAttribute("DimensionName") or ch:GetAttribute("WorldCode") or ch:GetAttribute("HomeDim")
+								if d and tostring(d) ~= "" then
+									(houseByUserId :: { [number]: string })[uid] = normDimRaw(d)
+								end
+							end
+						end
+					end
+					rawH = (houseByUserId :: { [number]: string })[p.UserId] or ""
+				end
 				lbl = string.format("%s%s (@%s) | H:%s | C:%s", isHid and "[HIDDEN] " or "", p.DisplayName, p.Name, self:FormatDim(rawH), self:FormatDim(p:GetAttribute("CurrentDimension")))
 			else
 				lbl = string.format("%s (@%s) | Hidden", p.DisplayName, p.Name)
@@ -18418,6 +16062,7 @@ local Window = WindUI:CreateWindow({
 	SideBarWidth = 165,
 	Theme = "Dark",
 	Transparent = true,
+	Acrylic = false,
 	Resizable = true,
 	HideSearchBar = false,
 	ScrollBarEnabled = true,
@@ -18436,152 +16081,68 @@ Window:EditOpenButton({
 
 local _unloading = false
 local uiLayerConns: { RBXScriptConnection } = {}
-local watchedUiGuis: { [ScreenGui]: boolean } = setmetatable({}, { __mode = "k" }) :: any
-local watchedUiRoots: { [Instance]: boolean } = setmetatable({}, { __mode = "k" }) :: any
-local enforceWindUiTopLayer: () -> ()
+local savedGuiEnabled: { [ScreenGui]: boolean } = {}
+local hiddenByRobloxMenu = false
 
-enforceWindUiTopLayer = function()
-	local function resolveExecGlobal(name: string): any
-		local ok, genv = pcall(function() return getgenv and getgenv() end)
-		if ok and type(genv) == "table" and genv[name] ~= nil then
-			return genv[name]
-		end
-		return rawget(_G, name)
-	end
-
-	local coreGui: Instance? = nil
-	pcall(function()
-		local cr = resolveExecGlobal("cloneref") or resolveExecGlobal("clonereference")
-		local cg = game:GetService("CoreGui")
-		if cg then
-			coreGui = (type(cr) == "function" and cr(cg)) or cg
-		end
-	end)
-	local protectGuiFn = resolveExecGlobal("protectgui")
-	if type(protectGuiFn) ~= "function" then
-		local synTbl = resolveExecGlobal("syn")
-		if type(synTbl) == "table" and type(synTbl.protect_gui) == "function" then
-			protectGuiFn = synTbl.protect_gui
+local function collectWindUiGuis(): { { gui: ScreenGui, order: number } }
+	local list: { { gui: ScreenGui, order: number } } = {}
+	local seen: { [ScreenGui]: boolean } = {}
+	local function pushGui(gui: Instance?, order: number)
+		if typeof(gui) == "Instance" and gui:IsA("ScreenGui") and not seen[gui] then
+			seen[gui] = true
+			table.insert(list, { gui = gui, order = order })
 		end
 	end
-
-	local targets: { [ScreenGui]: number } = {}
-	local function registerGui(gui: Instance?, order: number)
-		if typeof(gui) == "Instance" and gui:IsA("ScreenGui") then
-			if not targets[gui] or order > targets[gui] then
-				targets[gui] = order
-			end
-		end
-	end
-
-	registerGui(WindUI.ScreenGui, 2147483640)
+	pushGui(WindUI.ScreenGui, -99999)
 	local mainScreen = Window.UIElements and Window.UIElements.Main and Window.UIElements.Main:FindFirstAncestorOfClass("ScreenGui")
-	registerGui(mainScreen, 2147483640)
+	pushGui(mainScreen, -99999)
 	local openBtnScreen = Window.OpenButtonMain and Window.OpenButtonMain.Button and Window.OpenButtonMain.Button:FindFirstAncestorOfClass("ScreenGui")
-	if openBtnScreen and openBtnScreen ~= WindUI.ScreenGui and openBtnScreen ~= mainScreen then
-		registerGui(openBtnScreen, 2147483641)
-	end
-	registerGui(WindUI.DropdownGui, 2147483642)
-	registerGui(WindUI.NotificationGui, 2147483644)
-	registerGui(WindUI.TooltipGui, 2147483646)
+	pushGui(openBtnScreen, -99999)
+	pushGui(WindUI.DropdownGui, -99998)
+	pushGui(WindUI.NotificationGui, -99997)
+	pushGui(WindUI.TooltipGui, -99996)
+	return list
+end
 
-	local rootsToScan: { Instance } = {}
-	if coreGui then table.insert(rootsToScan, coreGui) end
-	local gethuiFn = resolveExecGlobal("gethui")
-	if type(gethuiFn) == "function" then
-		local okH, h = pcall(gethuiFn)
-		if okH and typeof(h) == "Instance" then
-			table.insert(rootsToScan, h)
-		end
-	end
-	local pgNow = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-	if pgNow then table.insert(rootsToScan, pgNow) end
+for _, entry in ipairs(collectWindUiGuis()) do
+	pcall(function()
+		entry.gui.DisplayOrder = entry.order
+		entry.gui.ResetOnSpawn = false
+	end)
+end
 
-	for _, rootInst in ipairs(rootsToScan) do
-		pcall(function()
-			for _, ch in ipairs(rootInst:GetChildren()) do
-				if ch:IsA("ScreenGui") and string.sub(ch.Name, 1, 6) == "WindUI" then
-					local ord = 2147483640
-					if string.find(ch.Name, "Dropdown", 1, true) then
-						ord = 2147483642
-					elseif string.find(ch.Name, "Notification", 1, true) then
-						ord = 2147483644
-					elseif string.find(ch.Name, "Tooltip", 1, true) then
-						ord = 2147483646
-					end
-					registerGui(ch, ord)
-				end
-			end
-			if not watchedUiRoots[rootInst] then
-				watchedUiRoots[rootInst] = true
-				table.insert(uiLayerConns, rootInst.ChildAdded:Connect(function(ch)
-					if not _unloading and ch:IsA("ScreenGui") and string.sub(ch.Name, 1, 6) == "WindUI" then
-						task.defer(enforceWindUiTopLayer)
-					end
-				end))
-			end
-		end)
-	end
-
-	for gui, targetOrder in pairs(targets) do
-		if coreGui and gui.Parent ~= coreGui then
-			pcall(function()
-				if type(protectGuiFn) == "function" then
-					pcall(protectGuiFn, gui)
-				end
-				gui.Parent = coreGui
-			end)
+local function setHiddenForRobloxMenu(hide: boolean)
+	if _unloading then return end
+	if hide then
+		if hiddenByRobloxMenu then return end
+		hiddenByRobloxMenu = true
+		table.clear(savedGuiEnabled)
+		for _, entry in ipairs(collectWindUiGuis()) do
+			local g = entry.gui
+			savedGuiEnabled[g] = g.Enabled
+			pcall(function() g.Enabled = false end)
 		end
-		pcall(function()
-			gui.DisplayOrder = targetOrder
-			gui.IgnoreGuiInset = true
-			gui.ScreenInsets = Enum.ScreenInsets.None
-			gui.ResetOnSpawn = false
-			gui:SetAttribute("NoMobileScale", true)
-		end)
-		if not watchedUiGuis[gui] then
-			watchedUiGuis[gui] = true
-			local adjustingLayer = false
-			table.insert(uiLayerConns, gui:GetPropertyChangedSignal("DisplayOrder"):Connect(function()
-				if _unloading or adjustingLayer or not gui.Parent then return end
-				if gui.DisplayOrder ~= targetOrder then
-					task.defer(function()
-						if _unloading or not gui.Parent or gui.DisplayOrder == targetOrder then return end
-						adjustingLayer = true
-						pcall(function() gui.DisplayOrder = targetOrder end)
-						adjustingLayer = false
-					end)
-				end
-			end))
-			table.insert(uiLayerConns, gui:GetPropertyChangedSignal("Parent"):Connect(function()
-				if _unloading or adjustingLayer or not coreGui or not gui.Parent or gui.Parent == coreGui then
-					return
-				end
-				task.defer(function()
-					if _unloading or not coreGui or not gui.Parent or gui.Parent == coreGui then
-						return
-					end
-					adjustingLayer = true
-					pcall(function()
-						if type(protectGuiFn) == "function" then
-							pcall(protectGuiFn, gui)
-						end
-						gui.Parent = coreGui
-					end)
-					pcall(function() gui.DisplayOrder = targetOrder end)
-					adjustingLayer = false
-				end)
-			end))
+	else
+		if not hiddenByRobloxMenu then return end
+		hiddenByRobloxMenu = false
+		for _, entry in ipairs(collectWindUiGuis()) do
+			local g = entry.gui
+			local prev = savedGuiEnabled[g]
+			pcall(function() g.Enabled = (prev ~= false) end)
 		end
+		table.clear(savedGuiEnabled)
 	end
 end
 
-enforceWindUiTopLayer()
-task.delay(0.5, function()
-	if not _unloading then
-		enforceWindUiTopLayer()
-	end
-end)
+table.insert(uiLayerConns, GuiService.MenuOpened:Connect(function()
+	setHiddenForRobloxMenu(true)
+end))
+table.insert(uiLayerConns, GuiService.MenuClosed:Connect(function()
+	setHiddenForRobloxMenu(false)
+end))
+if GuiService.MenuIsOpen then
+	setHiddenForRobloxMenu(true)
+end
 
 local function isWindowVisible(): boolean
 	return Window ~= nil and not Window.Closed and not Window.Destroyed
@@ -18722,7 +16283,6 @@ do
 
 	uiControls.AutoBoss = secCombat:Toggle({
 		Title = "Auto Boss (All-in-1)",
-		Desc = "Auto Aim + Auto Shoot (Fast Attack) + Auto TP & Hold E 4 points (Zeus / Collective / Raids)",
 		Value = false,
 		Callback = function(on: boolean)
 			if _isResetting or _isSilentSync then return end
@@ -18732,7 +16292,6 @@ do
 
 	uiControls.AutoShoot = secCombat:Toggle({
 		Title = "Auto Shoot (Boss & Mob)",
-		Desc = "Built-in Fast Attack + Weakpoint Aim (Pause cleanly on Regen/Mech)",
 		Value = false,
 		Callback = function(on: boolean)
 			if _isResetting or _isSilentSync then return end
@@ -18753,7 +16312,6 @@ do
 
 	uiControls.AutoHunt = secCombat:Toggle({
 		Title = "Auto Hunt (Mobs)",
-		Desc = "Auto teleport to Mobs with built-in Weakpoint Aim & Fast Attack",
 		Value = false,
 		Callback = function(on: boolean)
 			if _isResetting or _isSilentSync then return end
@@ -18855,7 +16413,6 @@ do
 
 	uiControls.AutoAimPlayer = Tab:Toggle({
 		Title = "Auto Aim",
-		Desc = "Lock Head aim onto nearby players",
 		Value = false,
 		Callback = function(on: boolean)
 			if _isResetting or _isSilentSync then return end
@@ -18865,7 +16422,6 @@ do
 
 	uiControls.AutoShootPlayer = Tab:Toggle({
 		Title = "Auto Shoot",
-		Desc = "Auto shoot other players with Head Aim + Fast Attack",
 		Value = false,
 		Callback = function(on: boolean)
 			if _isResetting or _isSilentSync then return end
