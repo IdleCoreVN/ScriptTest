@@ -17,7 +17,6 @@ do
 end
 
 local Players = game:GetService("Players")
-local GuiService = game:GetService("GuiService")
 local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do
@@ -16053,7 +16052,8 @@ local isMobile = UserInputService.TouchEnabled and not UserInputService.Keyboard
 
 local Window = WindUI:CreateWindow({
 	Title = "PortalGenuis",
-	Icon = "snowflake",
+	Icon = "rbxassetid://78034558486034",
+	IconSize = 26,
 	Author = "WindUI",
 	Folder = "WindUI_PortalGenuis",
 	Size = isMobile and UDim2.fromOffset(520, 380) or UDim2.fromOffset(600, 460),
@@ -16071,7 +16071,7 @@ local Window = WindUI:CreateWindow({
 
 Window:EditOpenButton({
 	Title = "PortalGenuis",
-	Icon = "snowflake",
+	Icon = "rbxassetid://78034558486034",
 	CornerRadius = UDim.new(0, 12),
 	StrokeThickness = 2,
 	OnlyMobile = false,
@@ -16080,68 +16080,21 @@ Window:EditOpenButton({
 })
 
 local _unloading = false
-local uiLayerConns: { RBXScriptConnection } = {}
-local savedGuiEnabled: { [ScreenGui]: boolean } = {}
-local hiddenByRobloxMenu = false
-
-local function collectWindUiGuis(): { { gui: ScreenGui, order: number } }
-	local list: { { gui: ScreenGui, order: number } } = {}
-	local seen: { [ScreenGui]: boolean } = {}
-	local function pushGui(gui: Instance?, order: number)
-		if typeof(gui) == "Instance" and gui:IsA("ScreenGui") and not seen[gui] then
-			seen[gui] = true
-			table.insert(list, { gui = gui, order = order })
+do
+	local function applyLayer(gui: Instance?, order: number)
+		if typeof(gui) == "Instance" and gui:IsA("ScreenGui") then
+			pcall(function()
+				gui.DisplayOrder = order
+				gui.ResetOnSpawn = false
+			end)
 		end
 	end
-	pushGui(WindUI.ScreenGui, -99999)
-	local mainScreen = Window.UIElements and Window.UIElements.Main and Window.UIElements.Main:FindFirstAncestorOfClass("ScreenGui")
-	pushGui(mainScreen, -99999)
-	local openBtnScreen = Window.OpenButtonMain and Window.OpenButtonMain.Button and Window.OpenButtonMain.Button:FindFirstAncestorOfClass("ScreenGui")
-	pushGui(openBtnScreen, -99999)
-	pushGui(WindUI.DropdownGui, -99998)
-	pushGui(WindUI.NotificationGui, -99997)
-	pushGui(WindUI.TooltipGui, -99996)
-	return list
-end
-
-for _, entry in ipairs(collectWindUiGuis()) do
-	pcall(function()
-		entry.gui.DisplayOrder = entry.order
-		entry.gui.ResetOnSpawn = false
-	end)
-end
-
-local function setHiddenForRobloxMenu(hide: boolean)
-	if _unloading then return end
-	if hide then
-		if hiddenByRobloxMenu then return end
-		hiddenByRobloxMenu = true
-		table.clear(savedGuiEnabled)
-		for _, entry in ipairs(collectWindUiGuis()) do
-			local g = entry.gui
-			savedGuiEnabled[g] = g.Enabled
-			pcall(function() g.Enabled = false end)
-		end
-	else
-		if not hiddenByRobloxMenu then return end
-		hiddenByRobloxMenu = false
-		for _, entry in ipairs(collectWindUiGuis()) do
-			local g = entry.gui
-			local prev = savedGuiEnabled[g]
-			pcall(function() g.Enabled = (prev ~= false) end)
-		end
-		table.clear(savedGuiEnabled)
-	end
-end
-
-table.insert(uiLayerConns, GuiService.MenuOpened:Connect(function()
-	setHiddenForRobloxMenu(true)
-end))
-table.insert(uiLayerConns, GuiService.MenuClosed:Connect(function()
-	setHiddenForRobloxMenu(false)
-end))
-if GuiService.MenuIsOpen then
-	setHiddenForRobloxMenu(true)
+	applyLayer(WindUI.ScreenGui, -99999)
+	applyLayer(Window.UIElements and Window.UIElements.Main and Window.UIElements.Main:FindFirstAncestorOfClass("ScreenGui"), -99999)
+	applyLayer(Window.OpenButtonMain and Window.OpenButtonMain.Button and Window.OpenButtonMain.Button:FindFirstAncestorOfClass("ScreenGui"), -99999)
+	applyLayer(WindUI.DropdownGui, -99998)
+	applyLayer(WindUI.NotificationGui, -99997)
+	applyLayer(WindUI.TooltipGui, -99996)
 end
 
 local function isWindowVisible(): boolean
@@ -16282,7 +16235,7 @@ do
 	local secCombat = Tab:Section({ Title = "Boss & Combat", Icon = "crosshair", Opened = true, Box = true })
 
 	uiControls.AutoBoss = secCombat:Toggle({
-		Title = "Auto Boss (All-in-1)",
+		Title = "Auto Boss",
 		Value = false,
 		Callback = function(on: boolean)
 			if _isResetting or _isSilentSync then return end
@@ -16291,7 +16244,7 @@ do
 	})
 
 	uiControls.AutoShoot = secCombat:Toggle({
-		Title = "Auto Shoot (Boss & Mob)",
+		Title = "Auto Shoot",
 		Value = false,
 		Callback = function(on: boolean)
 			if _isResetting or _isSilentSync then return end
@@ -16311,7 +16264,7 @@ do
 	})
 
 	uiControls.AutoHunt = secCombat:Toggle({
-		Title = "Auto Hunt (Mobs)",
+		Title = "Auto Mobs",
 		Value = false,
 		Callback = function(on: boolean)
 			if _isResetting or _isSilentSync then return end
@@ -16382,7 +16335,7 @@ do
 		Icon = "play",
 		Callback = function()
 			local ok, msg = Combat:RunMissionStepOnce()
-			notify("Mission", msg, ok and "check-circle" or "alert-triangle", 2.5)
+			notify("Mission", msg, ok and "circle-check" or "triangle-alert", 2.5)
 		end,
 	})
 end
@@ -16457,7 +16410,7 @@ do
 		Callback = function()
 			task.spawn(function()
 				local ok, msg = PlayerIntel:ForceTeleportToPlayer(selectedTargetPlayer)
-				notify("Teleport", msg, ok and "check-circle" or "alert-triangle", 2.5)
+				notify("Teleport", msg, ok and "circle-check" or "triangle-alert", 2.5)
 			end)
 		end,
 	})
@@ -16494,7 +16447,7 @@ do
 		Icon = "shopping-bag",
 		Callback = function()
 			local ok, msg = Automation:BuyFinishResearchNow()
-			notify("Research", msg, ok and "check-circle" or "alert-triangle", 2.5)
+			notify("Research", msg, ok and "circle-check" or "triangle-alert", 2.5)
 		end,
 	})
 
@@ -16505,7 +16458,7 @@ do
 		Icon = "map-pin",
 		Callback = function()
 			local ok, msg = Material:TeleportToWorkbench(true)
-			notify("Workbench", msg, ok and "check-circle" or "alert-triangle", 2.5)
+			notify("Workbench", msg, ok and "circle-check" or "triangle-alert", 2.5)
 		end,
 	})
 
@@ -16515,7 +16468,7 @@ do
 		Callback = function()
 			local ok, msg = Material:OpenWorkbench(true)
 			if ok and Window and not Window.Destroyed then Window:Close() end
-			notify("Workbench", msg, ok and "check-circle" or "alert-triangle", 2.5)
+			notify("Workbench", msg, ok and "circle-check" or "triangle-alert", 2.5)
 		end,
 	})
 end
@@ -16533,7 +16486,7 @@ do
 		Callback = function()
 			local ok, msg = Automation:OpenCitadelShop("market", true)
 			if ok and Window and not Window.Destroyed then Window:Close() end
-			notify("Market", msg, ok and "check-circle" or "alert-triangle", 2.5)
+			notify("Market", msg, ok and "circle-check" or "triangle-alert", 2.5)
 		end,
 	})
 
@@ -16543,7 +16496,7 @@ do
 		Callback = function()
 			local ok, msg = Automation:OpenCitadelShop("pawn", true)
 			if ok and Window and not Window.Destroyed then Window:Close() end
-			notify("Pawn Shop", msg, ok and "check-circle" or "alert-triangle", 2.5)
+			notify("Pawn Shop", msg, ok and "circle-check" or "triangle-alert", 2.5)
 		end,
 	})
 
@@ -16553,7 +16506,7 @@ do
 		Callback = function()
 			local ok, msg = Automation:OpenCitadelShop("serum", true)
 			if ok and Window and not Window.Destroyed then Window:Close() end
-			notify("Serum Lab", msg, ok and "check-circle" or "alert-triangle", 2.5)
+			notify("Serum Lab", msg, ok and "circle-check" or "triangle-alert", 2.5)
 		end,
 	})
 end
@@ -16562,15 +16515,15 @@ end
 -- TAB 5: HOME & TRAVEL
 --====================================================
 do
-	local Tab = Window:Tab({ Title = "Home", Icon = "home" })
+	local Tab = Window:Tab({ Title = "Home", Icon = "house" })
 	local sec = Tab:Section({ Title = "Home & Travel", Icon = "compass", Opened = true, Box = true })
 
 	sec:Button({
 		Title = "Home (Safe Earth Return)",
-		Icon = "home",
+		Icon = "house",
 		Callback = function()
 			local ok, msg = Material:SafeReturnEarthHouse()
-			notify("Home", ok and "Returning Home" or msg, ok and "check-circle" or "alert-triangle", 2.5)
+			notify("Home", ok and "Returning Home" or msg, ok and "circle-check" or "triangle-alert", 2.5)
 		end,
 	})
 
@@ -16602,7 +16555,7 @@ do
 		Callback = function()
 			task.spawn(function()
 				local ok, msg = Material:TravelToWorldId(selectedWorldId)
-				notify("Travel", msg, ok and "check-circle" or "alert-triangle", 2.5)
+				notify("Travel", msg, ok and "circle-check" or "triangle-alert", 2.5)
 			end)
 		end,
 	})
@@ -16824,10 +16777,6 @@ unloadAll = function()
 	if homeConn then homeConn:Disconnect() end
 	if pAddConn then pAddConn:Disconnect() end
 	if pRemConn then pRemConn:Disconnect() end
-	for _, c in ipairs(uiLayerConns) do
-		pcall(function() c:Disconnect() end)
-	end
-	table.clear(uiLayerConns)
 	Combat:Destroy()
 	Material:Destroy()
 	Automation:Destroy()
