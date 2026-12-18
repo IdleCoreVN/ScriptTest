@@ -15026,10 +15026,9 @@ end
 
 GunOps.BossFarm = {
 	token = 0,
-	needsRealHold = false,
-	holdFailStreak = 0,
 	heldPrompt = nil :: ProximityPrompt?,
 	promptCooldowns = setmetatable({}, { __mode = "k" }) :: { [ProximityPrompt]: number },
+	lastMechTemplate = nil :: { bossName: string, actionText: string, holdBucket: number, at: number }?,
 }
 
 function GunOps.syncCombatFlags()
@@ -15221,6 +15220,7 @@ local BOSS_BLOCKED_PROMPT_NAMES: { [string]: boolean } = {
 	CraftPrompt = true, StashPrompt = true, ScanPrompt = true, ThinkPrompt = true, FuelPrompt = true,
 	TrunkPrompt = true, TrunkClose = true, VehiclePrompt = true, FrontDoorPrompt = true,
 	GarageCustomPrompt = true, Power = true, Channel = true, LeverPrompt = true, KeypadPrompt = true, LaunchPrompt = true,
+	SpawnPrompt = true, SpawnBossPrompt = true, BossSpawnPrompt = true, ChallengePrompt = true, SummonPrompt = true,
 }
 
 function GunOps.getPromptWorldPosSimple(prompt: ProximityPrompt): Vector3?
@@ -15238,11 +15238,34 @@ function GunOps.getPromptWorldPosSimple(prompt: ProximityPrompt): Vector3?
 	return baseAnc and baseAnc.Position or nil
 end
 
+function GunOps.hasPromptCompletedAttr(inst: Instance?): boolean
+	if not inst then return false end
+	if inst:GetAttribute("Grounded") == true
+		or inst:GetAttribute("Armed") == true
+		or inst:GetAttribute("Completed") == true
+		or inst:GetAttribute("Done") == true
+		or inst:GetAttribute("Activated") == true
+		or inst:GetAttribute("Used") == true
+		or inst:GetAttribute("Disabled") == true
+		or inst:GetAttribute("Active") == false
+	then
+		return true
+	end
+	return false
+end
+
 function GunOps.findBossMechanicPrompts(bossInfo: any, myRootPos: Vector3): { { prompt: ProximityPrompt, pos: Vector3, score: number } }
 	local shieldOn = GunOps.isBossShieldHoldPhase(bossInfo)
+	if not shieldOn then
+		return {}
+	end
 	local bPos = bossInfo.root.Position
-	local containers = {}
-	if bossInfo.container and bossInfo.container ~= workspace then
+	local bossArena = (bossInfo.model and bossInfo.model.Parent and bossInfo.model.Parent ~= workspace) and bossInfo.model.Parent or nil
+	local containers: { Instance } = {}
+	if bossArena then
+		table.insert(containers, bossArena)
+	end
+	if bossInfo.container and bossInfo.container ~= workspace and bossInfo.container ~= bossArena then
 		table.insert(containers, bossInfo.container)
 	end
 	for _, fxName in ipairs({ "EventFX", "ShieldFX", "PlaceFX" }) do
@@ -15253,49 +15276,149 @@ function GunOps.findBossMechanicPrompts(bossInfo: any, myRootPos: Vector3): { { 
 		table.insert(containers, workspace)
 	end
 
+	local blacklistWords = {
+		"spawn", "summon", "challenge", "start", "begin", "wake", "awaken", "fight", "boss",
+		"respawn", "reset", "retry", "replay", "throne", "altar", "shrine", "pedestal", "statue",
+		"station", "terminal", "console", "kiosk", "pad", "plate", "lever", "door", "gate",
+		"entrance", "lobby", "queue", "ready", "portal", "return", "leave", "exit", "home",
+		"back", "teleport", "warp", "travel", "earth", "citadel", "harvest", "mine", "gather",
+		"talk", "chat", "speak", "sit", "drive", "ride", "seat", "craft", "bench", "shop",
+		"buy", "sell", "market", "stash", "chest", "loot", "claim", "pickup", "pick up",
+		"collect", "drop", "open", "close", "scan", "think", "fuel", "trunk", "vehicle",
+		"cruiser", "car", "keypad", "launch", "wardrobe", "power", "channel", "breakfast",
+		"code", "memory", "bounty", "trade", "gift",
+	}
+
+	local bossUp = string.upper(tostring(bossInfo.name or ""))
+	local isZeus = string.find(bossUp, "ZEUS", 1, true) ~= nil
+	local isCollective = string.find(bossUp, "COLLECTIVE", 1, true) ~= nil
+
 	local now = os.clock()
 	local seen: { [ProximityPrompt]: boolean } = {}
-	local out: { { prompt: ProximityPrompt, pos: Vector3, score: number } } = {}
+	local candidates = {}
+	local templateCounts: { [string]: number } = {}
+	local anyHasHold = false
 
 	local function scanInst(rootInst: Instance)
 		for _, d in ipairs(rootInst:GetDescendants()) do
-			if d:IsA("ProximityPrompt") and d.Enabled and not seen[d] then
+			if d:IsA("ProximityPrompt") and not seen[d] then
 				seen[d] = true
+				if not d.Enabled or not d:IsDescendantOf(workspace) then
+					continue
+				end
 				if BOSS_BLOCKED_PROMPT_NAMES[d.Name] or isHouseDescendant(d) then
+					continue
+				end
+				if bossInfo.model and d:IsDescendantOf(bossInfo.model) then
+					continue
+				end
+				if d:GetAttribute("PadOnly") == true or d.KeyboardKeyCode == Enum.KeyCode.Unknown then
 					continue
 				end
 				if (GunOps.BossFarm.promptCooldowns[d] or 0) > now then
 					continue
 				end
-				local pPos = GunOps.getPromptWorldPosSimple(d)
-				if not pPos or (pPos - bPos).Magnitude > 290 then
+				local pInst = d.Parent
+				local ancModel = d:FindFirstAncestorOfClass("Model")
+				local checkModel = (ancModel and ancModel ~= workspace and ancModel ~= bossInfo.container and ancModel ~= bossInfo.model) and ancModel or nil
+				if GunOps.hasPromptCompletedAttr(d) or GunOps.hasPromptCompletedAttr(pInst) or GunOps.hasPromptCompletedAttr(checkModel) then
 					continue
 				end
-				local pName = d.Parent and d.Parent.Name or ""
-				local blob = string.lower(d.Name .. " " .. pName .. " " .. tostring(d.ActionText) .. " " .. tostring(d.ObjectText))
-				if string.find(blob, "portal", 1, true) or string.find(blob, "return", 1, true)
-					or string.find(blob, "leave", 1, true) or string.find(blob, "exit", 1, true)
-					or string.find(blob, "home", 1, true) or string.find(blob, "harvest", 1, true)
-					or string.find(blob, "talk", 1, true) or string.find(blob, "sit", 1, true)
-					or string.find(blob, "craft", 1, true) or string.find(blob, "shop", 1, true)
+				local pPos = GunOps.getPromptWorldPosSimple(d)
+				if not pPos or (pPos - bPos).Magnitude > 260 then
+					continue
+				end
+
+				local gpInst = pInst and pInst.Parent or nil
+				local pName = pInst and pInst.Name or ""
+				local gpName = (gpInst and gpInst ~= workspace and gpInst ~= bossInfo.container) and gpInst.Name or ""
+				local actText = tostring(d.ActionText or "")
+				local objText = tostring(d.ObjectText or "")
+				local actLow = string.lower(actText)
+				local objLow = string.lower(objText)
+
+				if string.find(actLow, "%f[%a]grounded%f[%A]") or string.find(objLow, "%f[%a]grounded%f[%A]")
+					or string.find(actLow, "%f[%a]armed%f[%A]") or string.find(objLow, "%f[%a]armed%f[%A]")
+					or string.find(actLow, "%f[%a]completed%f[%A]") or string.find(objLow, "%f[%a]completed%f[%A]")
+					or string.find(actLow, "%f[%a]done%f[%A]") or string.find(objLow, "%f[%a]done%f[%A]")
 				then
 					continue
 				end
-				local isMechKw = string.find(blob, "ground", 1, true) or string.find(blob, "rod", 1, true)
-					or string.find(blob, "lightning", 1, true) or string.find(blob, "thunder", 1, true)
-					or string.find(blob, "pylon", 1, true) or string.find(blob, "charge", 1, true)
-					or string.find(blob, "arm", 1, true) or string.find(blob, "bomb", 1, true)
-					or string.find(blob, "core", 1, true) or string.find(blob, "node", 1, true)
-					or string.find(blob, "shield", 1, true) or string.find(blob, "disrupt", 1, true)
-					or string.find(blob, "disable", 1, true) or string.find(blob, "overload", 1, true)
-					or string.find(blob, "pillar", 1, true) or string.find(blob, "tower", 1, true)
-					or string.find(blob, "coil", 1, true) or string.find(blob, "conduit", 1, true)
-					or string.find(blob, "relay", 1, true) or string.find(blob, "seal", 1, true)
-					or string.find(blob, "beacon", 1, true) or string.find(blob, "fuse", 1, true)
-				if isMechKw or shieldOn then
-					local prio = (isMechKw and 1000 or 0) - (pPos - myRootPos).Magnitude
-					table.insert(out, { prompt = d, pos = pPos, score = prio })
+
+				local blob = string.lower(d.Name .. " " .. pName .. " " .. gpName .. " " .. actText .. " " .. objText)
+				local blacklisted = false
+				for _, bw in ipairs(blacklistWords) do
+					if string.find(blob, bw, 1, true) then
+						blacklisted = true
+						break
+					end
 				end
+				if blacklisted then
+					continue
+				end
+
+				local isZeusKw = string.find(blob, "%f[%a]ground%f[%A]") ~= nil
+					or string.find(blob, "%f[%a]rod%f[%A]") ~= nil
+					or string.find(blob, "%f[%a]rods%f[%A]") ~= nil
+					or string.find(blob, "lightning", 1, true) ~= nil
+					or string.find(blob, "thunder", 1, true) ~= nil
+					or string.find(blob, "conductor", 1, true) ~= nil
+					or string.find(blob, "arrester", 1, true) ~= nil
+					or string.find(blob, "coil", 1, true) ~= nil
+					or string.find(blob, "conduit", 1, true) ~= nil
+					or string.find(blob, "pylon", 1, true) ~= nil
+
+				local isCollectiveKw = string.find(blob, "%f[%a]arm%f[%A]") ~= nil
+					or string.find(blob, "charge", 1, true) ~= nil
+					or string.find(blob, "charges", 1, true) ~= nil
+					or string.find(blob, "bomb", 1, true) ~= nil
+					or string.find(blob, "detonat", 1, true) ~= nil
+					or string.find(blob, "explosive", 1, true) ~= nil
+					or string.find(blob, "overload", 1, true) ~= nil
+					or string.find(blob, "compress", 1, true) ~= nil
+					or string.find(blob, "disrupt", 1, true) ~= nil
+					or string.find(blob, "pylon", 1, true) ~= nil
+					or string.find(blob, "conduit", 1, true) ~= nil
+					or string.find(blob, "relay", 1, true) ~= nil
+					or string.find(blob, "capacitor", 1, true) ~= nil
+					or string.find(blob, "cell", 1, true) ~= nil
+
+				local isGenericKw = string.find(blob, "shield", 1, true) ~= nil
+					or string.find(blob, "disable", 1, true) ~= nil
+					or string.find(blob, "overload", 1, true) ~= nil
+					or string.find(blob, "disrupt", 1, true) ~= nil
+					or string.find(blob, "discharge", 1, true) ~= nil
+					or string.find(blob, "stabiliz", 1, true) ~= nil
+					or string.find(blob, "anchor", 1, true) ~= nil
+					or string.find(blob, "fuse", 1, true) ~= nil
+					or string.find(blob, "relay", 1, true) ~= nil
+					or string.find(blob, "coil", 1, true) ~= nil
+					or string.find(blob, "conduit", 1, true) ~= nil
+					or string.find(blob, "pylon", 1, true) ~= nil
+
+				local isMechKw = isZeusKw or isCollectiveKw or isGenericKw
+				local bossSpecificKw = (isZeus and isZeusKw) or (isCollective and isCollectiveKw)
+				local holdDur = tonumber(d.HoldDuration) or 0
+				local holdBucket = math.round(holdDur * 10)
+				if holdDur > 0.05 then
+					anyHasHold = true
+				end
+				local inArena = (bossArena ~= nil and d:IsDescendantOf(bossArena))
+					or (bossInfo.container ~= nil and bossInfo.container ~= workspace and d:IsDescendantOf(bossInfo.container))
+				local tmplKey = actLow .. "|" .. tostring(holdBucket)
+				templateCounts[tmplKey] = (templateCounts[tmplKey] or 0) + 1
+
+				table.insert(candidates, {
+					prompt = d,
+					pos = pPos,
+					holdDur = holdDur,
+					actionLow = actLow,
+					holdBucket = holdBucket,
+					tmplKey = tmplKey,
+					inArena = inArena,
+					isMechKw = isMechKw,
+					bossSpecificKw = bossSpecificKw,
+				})
 			end
 		end
 	end
@@ -15303,12 +15426,39 @@ function GunOps.findBossMechanicPrompts(bossInfo: any, myRootPos: Vector3): { { 
 	for _, c in ipairs(containers) do
 		scanInst(c)
 	end
-	if #out == 0 and shieldOn and workspace ~= containers[1] then
+	if #candidates == 0 and bossInfo.container ~= workspace then
 		for _, ch in ipairs(workspace:GetChildren()) do
 			if ch:IsA("BasePart") or (ch:IsA("Model") and not isHouseDescendant(ch) and ch ~= LocalPlayer.Character and ch ~= bossInfo.model) then
 				scanInst(ch)
 			end
 		end
+	end
+
+	local lastTmpl = GunOps.BossFarm.lastMechTemplate
+	local hasFreshTmpl = lastTmpl ~= nil and (now - lastTmpl.at) <= 60 and lastTmpl.bossName == bossInfo.name
+	local out: { { prompt: ProximityPrompt, pos: Vector3, score: number } } = {}
+
+	for _, c in ipairs(candidates) do
+		if anyHasHold and c.holdDur <= 0.05 and not c.bossSpecificKw then
+			continue
+		end
+		local groupCount = templateCounts[c.tmplKey] or 1
+		local matchesLastTmpl = hasFreshTmpl
+			and c.actionLow == lastTmpl.actionText
+			and c.holdBucket == lastTmpl.holdBucket
+		if not c.isMechKw and not matchesLastTmpl then
+			if not (c.holdDur > 0.05 and (c.inArena or groupCount >= 2)) then
+				continue
+			end
+		end
+
+		local score = (matchesLastTmpl and 3000 or 0)
+			+ ((groupCount >= 2 and c.holdDur > 0.05) and 2000 or 0)
+			+ (c.bossSpecificKw and 1400 or (c.isMechKw and 900 or 0))
+			+ (c.inArena and 400 or 0)
+			+ (c.holdDur > 0.05 and 250 or 0)
+			- (c.pos - myRootPos).Magnitude
+		table.insert(out, { prompt = c.prompt, pos = c.pos, score = score })
 	end
 
 	table.sort(out, function(a, b) return a.score > b.score end)
@@ -15329,21 +15479,109 @@ function GunOps.interactBossMechanicPrompt(pr: ProximityPrompt, targetPos: Vecto
 	clearLockedAimState()
 	GunOps.endBossPromptHold()
 
-	local triggered = false
-	local goneOrDisabled = false
-	local promptShown = false
-	local holdBegan = false
-	local holdDur = pr.HoldDuration or 0
-	local holdDeadline = 0
-	local cTrig = pr.Triggered:Connect(function() triggered = true end)
-	local cShow = pr.PromptShown:Connect(function() promptShown = true end)
-	local cBegan = pr.PromptButtonHoldBegan:Connect(function()
-		holdBegan = true
-		holdDeadline = math.max(holdDeadline, os.clock() + holdDur + 0.30)
-	end)
-	local cHide = pr.PromptHidden:Connect(function()
-		if not pr.Parent or not pr.Enabled then goneOrDisabled = true end
-	end)
+	local origActionText = tostring(pr.ActionText or "")
+	local origObjectText = tostring(pr.ObjectText or "")
+	local origParent = pr.Parent
+	local origParentCompleted = GunOps.hasPromptCompletedAttr(origParent)
+	local origModelCompleted = false
+	local checkAncModel = pr:FindFirstAncestorOfClass("Model")
+	if checkAncModel and checkAncModel ~= workspace and checkAncModel ~= bossInfo.container and checkAncModel ~= bossInfo.model then
+		origModelCompleted = GunOps.hasPromptCompletedAttr(checkAncModel)
+	else
+		checkAncModel = nil
+	end
+
+	local origBossCounters: { [string]: number } = {}
+	if bossInfo and bossInfo.model then
+		pcall(function()
+			for k, v in pairs(bossInfo.model:GetAttributes()) do
+				if type(v) == "number" then
+					local kl = string.lower(tostring(k))
+					if string.find(kl, "rod", 1, true)
+						or string.find(kl, "charge", 1, true)
+						or string.find(kl, "ground", 1, true)
+						or string.find(kl, "arm", 1, true)
+						or string.find(kl, "node", 1, true)
+						or string.find(kl, "count", 1, true)
+						or string.find(kl, "done", 1, true)
+						or string.find(kl, "progress", 1, true)
+					then
+						origBossCounters[k] = v
+					end
+				end
+			end
+		end)
+	end
+
+	local function getCalloutText(): string
+		local txt = ""
+		pcall(function()
+			local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+			local rh = pg and pg:FindFirstChild("RaidHUD")
+			local bc = rh and rh:FindFirstChild("BossCallout")
+			if bc and bc:IsA("TextLabel") and bc.Parent then
+				txt = tostring(bc.Text or "")
+			end
+		end)
+		return txt
+	end
+
+	local attemptCallout = getCalloutText()
+	local triggeredAt = 0
+
+	local function isServerConfirmed(): boolean
+		if not pr.Parent or not pr:IsDescendantOf(workspace) then
+			return true
+		end
+		local okEn, isEn = pcall(function() return pr.Enabled end)
+		if not okEn or not isEn then
+			return true
+		end
+		if not bossInfo or not bossInfo.model or not bossInfo.model.Parent then
+			return true
+		end
+		if not GunOps.isBossShieldHoldPhase({ model = bossInfo.model, bossPhase = bossInfo.model:GetAttribute("BossPhase") }) then
+			return true
+		end
+		local okTxt, curAct, curObj = pcall(function()
+			return tostring(pr.ActionText or ""), tostring(pr.ObjectText or "")
+		end)
+		if okTxt and (curAct ~= origActionText or curObj ~= origObjectText) then
+			return true
+		end
+		if (not origParentCompleted and GunOps.hasPromptCompletedAttr(origParent))
+			or (not origModelCompleted and checkAncModel and GunOps.hasPromptCompletedAttr(checkAncModel))
+		then
+			return true
+		end
+		for k, v0 in pairs(origBossCounters) do
+			local curV = tonumber(bossInfo.model:GetAttribute(k))
+			if curV and curV > v0 then
+				return true
+			end
+		end
+		if triggeredAt > 0 then
+			local curTxt = getCalloutText()
+			if curTxt ~= "" and curTxt ~= attemptCallout then
+				local low = string.lower(curTxt)
+				if string.find(low, "/4", 1, true)
+					or string.find(low, "ground", 1, true)
+					or string.find(low, "arm", 1, true)
+					or string.find(low, "rod", 1, true)
+					or string.find(low, "charge", 1, true)
+					or string.find(low, "shield", 1, true)
+					or string.find(low, "compressed", 1, true)
+				then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	local function isAborted(): boolean
+		return (not State.AutoBoss) or (myToken ~= GunOps.BossFarm.token) or destroyed
+	end
 
 	local origLOS, origExcl, origDist = true, Enum.ProximityPromptExclusivity.OnePerButton, 10
 	pcall(function()
@@ -15361,14 +15599,15 @@ function GunOps.interactBossMechanicPrompt(pr: ProximityPrompt, targetPos: Vecto
 
 	local excList: { Instance } = { char }
 	if bossInfo and bossInfo.model then table.insert(excList, bossInfo.model) end
-	if pr.Parent then
-		local prAnc = pr:FindFirstAncestorWhichIsA("Model")
-		local prPart = pr:FindFirstAncestorWhichIsA("BasePart")
-		if prAnc and prAnc ~= workspace and prAnc ~= bossInfo.container then
-			table.insert(excList, prAnc)
-		elseif prPart then
-			table.insert(excList, prPart)
-		end
+	local prPart = pr:FindFirstAncestorWhichIsA("BasePart")
+	local stepOut = 2.4
+	if prPart and prPart.CanCollide then
+		stepOut = math.clamp(math.max(prPart.Size.X, prPart.Size.Z) * 0.5 + 1.4, 2.4, 4.2)
+	end
+	if checkAncModel then
+		table.insert(excList, checkAncModel)
+	elseif prPart then
+		table.insert(excList, prPart)
 	end
 	local rpFloor = RaycastParams.new()
 	rpFloor.FilterType = Enum.RaycastFilterType.Exclude
@@ -15379,27 +15618,39 @@ function GunOps.interactBossMechanicPrompt(pr: ProximityPrompt, targetPos: Vecto
 		fromTarget = Vector3.new(bossInfo.root.Position.X - targetPos.X, 0, bossInfo.root.Position.Z - targetPos.Z)
 	end
 	local sideDir = (fromTarget.Magnitude > 0.2 and fromTarget.Unit or Vector3.new(0, 0, 1))
-	local standXZ = targetPos + sideDir * 3.4
+	local standXZ = targetPos + sideDir * stepOut
 	local flHit = workspace:Raycast(standXZ + Vector3.new(0, 8.0, 0), Vector3.new(0, -24, 0), rpFloor)
 	if not flHit then
 		flHit = workspace:Raycast(targetPos + Vector3.new(0, 8.0, 0), Vector3.new(0, -24, 0), rpFloor)
 	end
-	local standPos = flHit and Vector3.new(standXZ.X, flHit.Position.Y + 3.0, standXZ.Z) or (standXZ + Vector3.new(0, 1.5, 0))
+	local standHeight = math.clamp((hum.HipHeight or 2) + (root.Size.Y * 0.5), 2.5, 4.0)
+	local standPos = flHit and Vector3.new(standXZ.X, flHit.Position.Y + standHeight, standXZ.Z) or (standXZ + Vector3.new(0, 1.5, 0))
 
-	local function alignCameraToPrompt()
-		pcall(function()
-			local cam = workspace.CurrentCamera
-			if cam and cam.CameraType ~= Enum.CameraType.Scriptable then
-				if (cam.CFrame.Position - targetPos).Magnitude > 22 or not promptShown then
-					local camPos = standPos + sideDir * 7.5 + Vector3.new(0, 4.0, 0)
-					if (camPos - targetPos).Magnitude > 0.5 then
-						cam.CFrame = CFrame.lookAt(camPos, targetPos)
-					end
-				end
-				cam.Focus = CFrame.new(targetPos)
-			end
-		end)
-	end
+	local promptShown = false
+	local holdBegan = false
+	local triggered = false
+	local holdStartedAt = 0
+	local holdDeadline = 0
+	local holdDur = tonumber(pr.HoldDuration) or 0
+
+	local cTrig = pr.Triggered:Connect(function()
+		triggered = true
+		triggeredAt = os.clock()
+	end)
+	local cShow = pr.PromptShown:Connect(function()
+		promptShown = true
+	end)
+	local cBegan = pr.PromptButtonHoldBegan:Connect(function()
+		holdBegan = true
+		holdStartedAt = os.clock()
+		local liveDur = tonumber(pr.HoldDuration) or holdDur
+		holdDeadline = math.max(holdDeadline, holdStartedAt + liveDur + 0.40)
+	end)
+	local cEnded = pr.PromptButtonHoldEnded:Connect(function()
+		if not triggered and not isServerConfirmed() then
+			holdBegan = false
+		end
+	end)
 
 	local function pinAtPromptSpot()
 		local cNow, hNow, rNow = getCharParts()
@@ -15409,13 +15660,33 @@ function GunOps.interactBossMechanicPrompt(pr: ProximityPrompt, targetPos: Vecto
 		rNow.Anchored = false
 		rNow.AssemblyLinearVelocity = Vector3.zero
 		rNow.AssemblyAngularVelocity = Vector3.zero
-		if (rNow.Position - targetPos).Magnitude > 5.4 or (rNow.Position - standPos).Magnitude > 2.2 then
+		if (rNow.Position - standPos).Magnitude > 1.8 or (rNow.Position - targetPos).Magnitude > 4.2 then
 			local look = Vector3.new(targetPos.X, standPos.Y, targetPos.Z)
 			local cf = ((look - standPos).Magnitude > 0.2 and CFrame.lookAt(standPos, look) or CFrame.new(standPos))
 			cNow:PivotTo(cf)
 			rNow.AssemblyLinearVelocity = Vector3.zero
 		end
-		alignCameraToPrompt()
+		pcall(function()
+			local minDist = math.max(origDist or 10, 12)
+			if pr.Parent and pr.MaxActivationDistance < minDist then
+				pr.MaxActivationDistance = minDist
+			end
+			if pr.RequiresLineOfSight then
+				pr.RequiresLineOfSight = false
+			end
+		end)
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			if cam and cam.CameraType ~= Enum.CameraType.Scriptable then
+				if (cam.CFrame.Position - targetPos).Magnitude > 20 or not promptShown then
+					local camPos = standPos + sideDir * 7.0 + Vector3.new(0, 4.0, 0)
+					if (camPos - targetPos).Magnitude > 0.5 then
+						cam.CFrame = CFrame.lookAt(camPos, targetPos)
+					end
+				end
+				cam.Focus = CFrame.new(targetPos)
+			end
+		end)
 		return true
 	end
 
@@ -15424,53 +15695,84 @@ function GunOps.interactBossMechanicPrompt(pr: ProximityPrompt, targetPos: Vecto
 	end)
 	pinAtPromptSpot()
 
-	local function isDone(): boolean
-		return triggered or goneOrDisabled or (not pr.Parent) or (not pr.Enabled) or (not State.AutoBoss) or (myToken ~= GunOps.BossFarm.token) or destroyed
-	end
-
-	-- Allow Roblox ProximityPromptService a tick to register position & trigger PromptShown
-	local showDeadline = os.clock() + 0.26
-	while os.clock() < showDeadline and not promptShown and not isDone() do
-		pinAtPromptSpot()
-		task.wait(0.03)
-	end
-
-	local fireFn = resolveExecGlobalFn("fireproximityprompt")
-	if type(fireFn) == "function" and (holdDur <= 0.05 or not GunOps.BossFarm.needsRealHold) and not isDone() then
-		pcall(fireFn, pr)
-		local fEnd = os.clock() + (holdDur <= 0.05 and 0.16 or 0.24)
-		while os.clock() < fEnd and not isDone() do
-			pinAtPromptSpot()
-			task.wait(0.03)
+	local tJoin = os.clock()
+	local settleMinEnd = tJoin + 0.15
+	local settleMaxEnd = tJoin + 0.28
+	while not isServerConfirmed() and not isAborted() do
+		local nowClk = os.clock()
+		if nowClk >= settleMaxEnd or (promptShown and nowClk >= settleMinEnd) then
+			break
 		end
-		if not (triggered or goneOrDisabled or not pr.Parent or not pr.Enabled) and holdDur > 0.05 then
-			GunOps.BossFarm.holdFailStreak += 1
-			if GunOps.BossFarm.holdFailStreak >= 2 then
-				GunOps.BossFarm.needsRealHold = true
+		pinAtPromptSpot()
+		task.wait(0.025)
+	end
+
+	local confirmed = isServerConfirmed()
+	if not confirmed and not isAborted() then
+		for attempt = 1, 3 do
+			if isServerConfirmed() or isAborted() then
+				confirmed = isServerConfirmed()
+				break
 			end
-		elseif triggered or goneOrDisabled or not pr.Parent or not pr.Enabled then
-			GunOps.BossFarm.holdFailStreak = 0
-		end
-	end
+			if attempt > 1 then
+				local settleEnd = os.clock() + 0.18
+				while os.clock() < settleEnd and not isServerConfirmed() and not isAborted() do
+					pinAtPromptSpot()
+					task.wait(0.03)
+				end
+				if isServerConfirmed() or isAborted() then
+					confirmed = isServerConfirmed()
+					break
+				end
+			end
 
-	if not (triggered or goneOrDisabled or not pr.Parent or not pr.Enabled) and State.AutoBoss and myToken == GunOps.BossFarm.token and not destroyed then
-		pinAtPromptSpot()
-		GunOps.BossFarm.heldPrompt = pr
-		local lastBeginAt = 0
-		holdDeadline = os.clock() + math.clamp(holdDur + 0.45, 0.45, 4.5)
-		while os.clock() < holdDeadline and not isDone() do
-			pinAtPromptSpot()
-			if not holdBegan and (os.clock() - lastBeginAt) >= 0.14 then
-				lastBeginAt = os.clock()
+			attemptCallout = getCalloutText()
+			triggered = false
+			triggeredAt = 0
+			holdBegan = false
+			holdStartedAt = 0
+			holdDur = tonumber(pr.HoldDuration) or 0
+
+			if holdDur <= 0.05 then
+				GunOps.BossFarm.heldPrompt = pr
+				pinAtPromptSpot()
 				pcall(function() pr:InputHoldBegin() end)
+				task.wait(0.06)
+				GunOps.endBossPromptHold()
+				local fireFn = resolveExecGlobalFn("fireproximityprompt")
+				if type(fireFn) == "function" and not isServerConfirmed() and not isAborted() then
+					pcall(fireFn, pr)
+				end
+				local wEnd = os.clock() + 0.45
+				while os.clock() < wEnd and not isServerConfirmed() and not isAborted() do
+					pinAtPromptSpot()
+					task.wait(0.025)
+				end
+			else
+				pinAtPromptSpot()
+				GunOps.BossFarm.heldPrompt = pr
+				local lastBeginAt = 0
+				holdDeadline = os.clock() + math.clamp(holdDur + 0.60, 0.55, 5.0)
+				while os.clock() < holdDeadline and not triggered and not isServerConfirmed() and not isAborted() do
+					pinAtPromptSpot()
+					if not holdBegan and (os.clock() - lastBeginAt) >= 0.12 then
+						lastBeginAt = os.clock()
+						pcall(function() pr:InputHoldBegin() end)
+					end
+					task.wait(0.025)
+				end
+				GunOps.endBossPromptHold()
+				local sDeadline = os.clock() + 0.55
+				while os.clock() < sDeadline and not isServerConfirmed() and not isAborted() do
+					pinAtPromptSpot()
+					task.wait(0.025)
+				end
 			end
-			task.wait(0.03)
-		end
-		GunOps.endBossPromptHold()
-		local sDeadline = os.clock() + 0.16
-		while os.clock() < sDeadline and not isDone() do
-			pinAtPromptSpot()
-			task.wait(0.03)
+
+			confirmed = isServerConfirmed()
+			if confirmed then
+				break
+			end
 		end
 	end
 
@@ -15485,12 +15787,21 @@ function GunOps.interactBossMechanicPrompt(pr: ProximityPrompt, targetPos: Vecto
 	cTrig:Disconnect()
 	cShow:Disconnect()
 	cBegan:Disconnect()
-	cHide:Disconnect()
+	cEnded:Disconnect()
 	State.BossInteractBusy = false
 
-	local completed = triggered or goneOrDisabled or (not pr.Parent) or (not pr.Enabled)
-	GunOps.BossFarm.promptCooldowns[pr] = os.clock() + (completed and 0.35 or 0.50)
-	return completed
+	if confirmed then
+		GunOps.BossFarm.lastMechTemplate = {
+			bossName = bossInfo.name,
+			actionText = string.lower(origActionText),
+			holdBucket = math.round((tonumber(pr.HoldDuration) or holdDur) * 10),
+			at = os.clock(),
+		}
+		GunOps.BossFarm.promptCooldowns[pr] = os.clock() + 0.25
+		return true
+	end
+	GunOps.BossFarm.promptCooldowns[pr] = os.clock() + 0.65
+	return false
 end
 
 function GunOps.startAutoBossLoop(myToken: number)
@@ -15500,6 +15811,7 @@ function GunOps.startAutoBossLoop(myToken: number)
 	task.spawn(function()
 		local lastBossRootPos: Vector3? = nil
 		local wasInBoss = false
+		local wasShieldPhase = false
 		while State.AutoBoss and myToken == GunOps.BossFarm.token and not destroyed do
 			local char, hum, root = getCharParts()
 			if not char or not hum or not root or hum.Health <= 0 then
@@ -15546,6 +15858,7 @@ function GunOps.startAutoBossLoop(myToken: number)
 					sweepNearbyDrops(true, lastBossRootPos)
 					lastBossRootPos = nil
 				end
+				wasShieldPhase = false
 				deactivateHeldWeapon(char)
 				clearLockedAimState()
 				State.LastAuraTargetName = "Waiting Boss in Arena..."
@@ -15565,22 +15878,30 @@ function GunOps.startAutoBossLoop(myToken: number)
 				continue
 			end
 
-			-- Step 1: Handle Zeus (4 Lightning Rods) / The Collective (4 Charges) / any Hold-E Shield prompts
-			local mechPrompts = GunOps.findBossMechanicPrompts(boss, root.Position)
-			if #mechPrompts > 0 then
-				State.LastAuraTargetName = string.format("%s [4-Spot Hold E: %d left]", boss.name, #mechPrompts)
-				GunOps.bumpUiRefresh(true)
-				local firstP = mechPrompts[1]
-				GunOps.interactBossMechanicPrompt(firstP.prompt, firstP.pos, boss, myToken)
-				task.wait(0.05)
-				continue
-			elseif GunOps.isBossShieldHoldPhase(boss) then
-				State.LastAuraTargetName = string.format("%s [%s Shield - Scanning Rods/Charges]", boss.name, tostring(boss.bossPhase))
-				deactivateHeldWeapon(char)
-				clearLockedAimState()
-				GunOps.bumpUiRefresh(false)
-				task.wait(0.15)
-				continue
+			-- Step 1: Handle Zeus (4 Lightning Rods) / The Collective (4 Charges) ONLY during active shield phase
+			local shieldOn = GunOps.isBossShieldHoldPhase(boss)
+			if wasShieldPhase and not shieldOn then
+				table.clear(GunOps.BossFarm.promptCooldowns)
+			end
+			wasShieldPhase = shieldOn
+
+			if shieldOn then
+				local mechPrompts = GunOps.findBossMechanicPrompts(boss, root.Position)
+				if #mechPrompts > 0 then
+					State.LastAuraTargetName = string.format("%s [Hold E: %d left]", boss.name, #mechPrompts)
+					GunOps.bumpUiRefresh(true)
+					local firstP = mechPrompts[1]
+					GunOps.interactBossMechanicPrompt(firstP.prompt, firstP.pos, boss, myToken)
+					task.wait(0.05)
+					continue
+				else
+					State.LastAuraTargetName = string.format("%s [%s Shield - Scanning Rods/Charges]", boss.name, tostring(boss.bossPhase))
+					deactivateHeldWeapon(char)
+					clearLockedAimState()
+					GunOps.bumpUiRefresh(false)
+					task.wait(0.12)
+					continue
+				end
 			end
 
 			-- Step 2: Reposition safely into clear shooting range if too far or blocked
@@ -17396,6 +17717,7 @@ function Combat:SetAutoBoss(enabled: boolean)
 	State.PausedReason = ""
 	GunOps.BossFarm.token += 1
 	table.clear(GunOps.BossFarm.promptCooldowns)
+	GunOps.BossFarm.lastMechTemplate = nil
 	GunOps.syncCombatFlags()
 	if State.AutoBoss then
 		ensureInteractionWatchers()
@@ -18112,18 +18434,154 @@ Window:EditOpenButton({
 	Draggable = true,
 })
 
-for _, item in ipairs({
-	{ WindUI.ScreenGui, 500 },
-	{ WindUI.DropdownGui, 520 },
-	{ WindUI.NotificationGui, 525 },
-	{ WindUI.TooltipGui, 530 },
-}) do
-	local gui, order = item[1], item[2]
-	if typeof(gui) == "Instance" and gui:IsA("ScreenGui") then
-		gui.DisplayOrder = order
-		pcall(function() gui:SetAttribute("NoMobileScale", true) end)
+local _unloading = false
+local uiLayerConns: { RBXScriptConnection } = {}
+local watchedUiGuis: { [ScreenGui]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+local watchedUiRoots: { [Instance]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+local enforceWindUiTopLayer: () -> ()
+
+enforceWindUiTopLayer = function()
+	local function resolveExecGlobal(name: string): any
+		local ok, genv = pcall(function() return getgenv and getgenv() end)
+		if ok and type(genv) == "table" and genv[name] ~= nil then
+			return genv[name]
+		end
+		return rawget(_G, name)
+	end
+
+	local coreGui: Instance? = nil
+	pcall(function()
+		local cr = resolveExecGlobal("cloneref") or resolveExecGlobal("clonereference")
+		local cg = game:GetService("CoreGui")
+		if cg then
+			coreGui = (type(cr) == "function" and cr(cg)) or cg
+		end
+	end)
+	local protectGuiFn = resolveExecGlobal("protectgui")
+	if type(protectGuiFn) ~= "function" then
+		local synTbl = resolveExecGlobal("syn")
+		if type(synTbl) == "table" and type(synTbl.protect_gui) == "function" then
+			protectGuiFn = synTbl.protect_gui
+		end
+	end
+
+	local targets: { [ScreenGui]: number } = {}
+	local function registerGui(gui: Instance?, order: number)
+		if typeof(gui) == "Instance" and gui:IsA("ScreenGui") then
+			if not targets[gui] or order > targets[gui] then
+				targets[gui] = order
+			end
+		end
+	end
+
+	registerGui(WindUI.ScreenGui, 2147483640)
+	local mainScreen = Window.UIElements and Window.UIElements.Main and Window.UIElements.Main:FindFirstAncestorOfClass("ScreenGui")
+	registerGui(mainScreen, 2147483640)
+	local openBtnScreen = Window.OpenButtonMain and Window.OpenButtonMain.Button and Window.OpenButtonMain.Button:FindFirstAncestorOfClass("ScreenGui")
+	if openBtnScreen and openBtnScreen ~= WindUI.ScreenGui and openBtnScreen ~= mainScreen then
+		registerGui(openBtnScreen, 2147483641)
+	end
+	registerGui(WindUI.DropdownGui, 2147483642)
+	registerGui(WindUI.NotificationGui, 2147483644)
+	registerGui(WindUI.TooltipGui, 2147483646)
+
+	local rootsToScan: { Instance } = {}
+	if coreGui then table.insert(rootsToScan, coreGui) end
+	local gethuiFn = resolveExecGlobal("gethui")
+	if type(gethuiFn) == "function" then
+		local okH, h = pcall(gethuiFn)
+		if okH and typeof(h) == "Instance" then
+			table.insert(rootsToScan, h)
+		end
+	end
+	local pgNow = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pgNow then table.insert(rootsToScan, pgNow) end
+
+	for _, rootInst in ipairs(rootsToScan) do
+		pcall(function()
+			for _, ch in ipairs(rootInst:GetChildren()) do
+				if ch:IsA("ScreenGui") and string.sub(ch.Name, 1, 6) == "WindUI" then
+					local ord = 2147483640
+					if string.find(ch.Name, "Dropdown", 1, true) then
+						ord = 2147483642
+					elseif string.find(ch.Name, "Notification", 1, true) then
+						ord = 2147483644
+					elseif string.find(ch.Name, "Tooltip", 1, true) then
+						ord = 2147483646
+					end
+					registerGui(ch, ord)
+				end
+			end
+			if not watchedUiRoots[rootInst] then
+				watchedUiRoots[rootInst] = true
+				table.insert(uiLayerConns, rootInst.ChildAdded:Connect(function(ch)
+					if not _unloading and ch:IsA("ScreenGui") and string.sub(ch.Name, 1, 6) == "WindUI" then
+						task.defer(enforceWindUiTopLayer)
+					end
+				end))
+			end
+		end)
+	end
+
+	for gui, targetOrder in pairs(targets) do
+		if coreGui and gui.Parent ~= coreGui then
+			pcall(function()
+				if type(protectGuiFn) == "function" then
+					pcall(protectGuiFn, gui)
+				end
+				gui.Parent = coreGui
+			end)
+		end
+		pcall(function()
+			gui.DisplayOrder = targetOrder
+			gui.IgnoreGuiInset = true
+			gui.ScreenInsets = Enum.ScreenInsets.None
+			gui.ResetOnSpawn = false
+			gui:SetAttribute("NoMobileScale", true)
+		end)
+		if not watchedUiGuis[gui] then
+			watchedUiGuis[gui] = true
+			local adjustingLayer = false
+			table.insert(uiLayerConns, gui:GetPropertyChangedSignal("DisplayOrder"):Connect(function()
+				if _unloading or adjustingLayer or not gui.Parent then return end
+				if gui.DisplayOrder ~= targetOrder then
+					task.defer(function()
+						if _unloading or not gui.Parent or gui.DisplayOrder == targetOrder then return end
+						adjustingLayer = true
+						pcall(function() gui.DisplayOrder = targetOrder end)
+						adjustingLayer = false
+					end)
+				end
+			end))
+			table.insert(uiLayerConns, gui:GetPropertyChangedSignal("Parent"):Connect(function()
+				if _unloading or adjustingLayer or not coreGui or not gui.Parent or gui.Parent == coreGui then
+					return
+				end
+				task.defer(function()
+					if _unloading or not coreGui or not gui.Parent or gui.Parent == coreGui then
+						return
+					end
+					adjustingLayer = true
+					pcall(function()
+						if type(protectGuiFn) == "function" then
+							pcall(protectGuiFn, gui)
+						end
+						gui.Parent = coreGui
+					end)
+					pcall(function() gui.DisplayOrder = targetOrder end)
+					adjustingLayer = false
+				end)
+			end))
+		end
 	end
 end
+
+enforceWindUiTopLayer()
+task.delay(0.5, function()
+	if not _unloading then
+		enforceWindUiTopLayer()
+	end
+end)
 
 local function isWindowVisible(): boolean
 	return Window ~= nil and not Window.Closed and not Window.Destroyed
@@ -18179,7 +18637,6 @@ Combat:SetMenuPointCheck(isPointInMenu)
 
 local _isResetting = false
 local _isSilentSync = false
-local _unloading = false
 local auraRange = 85
 
 local uiControls: { [string]: any } = {}
@@ -18811,6 +19268,10 @@ unloadAll = function()
 	if homeConn then homeConn:Disconnect() end
 	if pAddConn then pAddConn:Disconnect() end
 	if pRemConn then pRemConn:Disconnect() end
+	for _, c in ipairs(uiLayerConns) do
+		pcall(function() c:Disconnect() end)
+	end
+	table.clear(uiLayerConns)
 	Combat:Destroy()
 	Material:Destroy()
 	Automation:Destroy()
