@@ -11999,6 +11999,13 @@ end
 --====================================================
 -- REGEN & MECH INTERACTION YIELD HELPERS
 --====================================================
+local function isPortalGunTool(tool: Tool?): boolean
+	if not tool then
+		return false
+	end
+	return tool.Name == "PortalGun" or tool.Name == "GoldenPortalGun" or tool.Name == "PortalGunJr"
+end
+
 local function deactivateHeldWeapon(char: Model?)
 	if State.AuraHeldTool and State.AuraHeldTool.Parent then
 		pcall(function()
@@ -12032,20 +12039,32 @@ end
 local MODAL_SCREEN_NAMES: { [string]: boolean } = {
 	Carnet = true,
 	GameMenu = true,
+	HUD = true,
 	ShopUI = true,
 	StashUI = true,
-	CraftAssembly = true,
 	BountyOfficeUI = true,
-	KeypadUI = true,
+	Keypad = true,
 	ScannerUI = true,
+	ScannerArrayUI = true,
 	PortalMachineUI = true,
-	VehicleSelectUI = true,
-	TradeUI = true,
+	VehicleSelect = true,
+	Trade = true,
+	TradePick = true,
+	TradeAsk = true,
 	MortyUI = true,
-	MainMenu = true,
-	MemoryVault = true,
-	SettingsUI = true,
+	MortyGacha = true,
+	MemoryViewer = true,
+	MemoryView = true,
+	MyMemories = true,
+	GarageCustomUI = true,
+	CosmeticsUI = true,
+	AchievementsUI = true,
+	DuoUI = true,
+	FactionUI = true,
+	Phone = true,
+	TrialUI = true,
 	CodesUI = true,
+	HowToPlay = true,
 	SocialUI = true,
 }
 
@@ -12304,7 +12323,10 @@ local function ensureInteractionWatchers()
 		end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			GunOps.refreshUiBlockFlags(true)
-			if not gameProcessed and not State.CursorOverUi and not State.ModalUiOpen and not UserInputService:GetFocusedTextBox() then
+			local chNow = LocalPlayer.Character
+			local heldNow = chNow and chNow:FindFirstChildOfClass("Tool") or nil
+			local hasCombatTool = heldNow and heldNow:IsA("Tool") and not isPortalGunTool(heldNow) and GunOps.HEAL_ITEM_SET[heldNow.Name] ~= true
+			if hasCombatTool and not gameProcessed and not State.CursorOverUi and not State.ModalUiOpen and not UserInputService:GetFocusedTextBox() then
 				State.ManualMouseHeld = true
 			else
 				State.ManualMouseHeld = false
@@ -12562,13 +12584,6 @@ local function getMobAimPart(targetModel: Model?, fallbackRoot: BasePart?): Base
 end
 
 local syncServerAimToPosition: (Vector3, boolean?) -> ()
-
-local function isPortalGunTool(tool: Tool?): boolean
-	if not tool then
-		return false
-	end
-	return tool.Name == "PortalGun" or tool.Name == "GoldenPortalGun" or tool.Name == "PortalGunJr"
-end
 
 local function resolveExecGlobalFn(fnName: string): any
 	local okG, genv = pcall(function()
@@ -13570,7 +13585,20 @@ local function clearWeaponHeat(char: Model?, held: Tool?)
 end
 
 local function resetGunHeatAndLocks(tool: Tool?)
-	clearWeaponHeat(LocalPlayer.Character, tool)
+	local char = LocalPlayer.Character
+	local hasWeapon = tool and tool:IsA("Tool") and not isPortalGunTool(tool) and GunOps.HEAL_ITEM_SET[tool.Name] ~= true
+	if hasWeapon then
+		clearWeaponHeat(char, tool)
+		return
+	end
+	if LocalPlayer:GetAttribute("Overheated") == true
+		or LocalPlayer:GetAttribute("LaserLocked") == true
+		or (tonumber(LocalPlayer:GetAttribute("LaserHeat")) or 0) > 0
+		or (tonumber(LocalPlayer:GetAttribute("GunHeat")) or 0) > 0
+		or (tonumber(LocalPlayer:GetAttribute("WeaponHeat")) or 0) > 0
+	then
+		clearWeaponHeat(char, nil)
+	end
 end
 
 local function equipBestWeapon(preferMode: string?): Tool?
@@ -14010,24 +14038,60 @@ function GunOps.fireCapturedEntryOnce(
 	return false
 end
 
--- 1 Shot = Multi-Shot Packet Duplicator (__namecall + RemoteEvent.FireServer + RemoteFunction.InvokeServer)
+-- 1 Shot = Multi-Shot Packet Duplicator (__namecall + fallback FireServer/InvokeServer)
 local function installMultiBeamRemoteHook()
 	ensureInteractionWatchers()
 	State.CapturedRemoteArgs = State.CapturedRemoteArgs or {}
 	State.CapturedByTool = State.CapturedByTool or {}
 	local bus = GunOps.ensureHookBus()
 
+	-- Capture pure C RemoteEvent.FireServer / RemoteFunction.InvokeServer BEFORE any hook is attached
+	if type(bus.rawFireServer) == "function" then
+		bus.cFireServer = bus.rawFireServer
+	elseif not bus.fnFireHooked and type(bus.cFireServer) ~= "function" then
+		pcall(function()
+			local ev = Instance.new("RemoteEvent")
+			bus.cFireServer = ev.FireServer
+			ev:Destroy()
+		end)
+	end
+	if type(bus.rawInvokeServer) == "function" then
+		bus.cInvokeServer = bus.rawInvokeServer
+	elseif not bus.fnInvokeHooked and type(bus.cInvokeServer) ~= "function" then
+		pcall(function()
+			local rf = Instance.new("RemoteFunction")
+			bus.cInvokeServer = rf.InvokeServer
+			rf:Destroy()
+		end)
+	end
+	if type(bus.rawFireServer) ~= "function" and type(bus.cFireServer) == "function" then
+		bus.rawFireServer = bus.cFireServer
+	end
+	if type(bus.rawInvokeServer) ~= "function" and type(bus.cInvokeServer) == "function" then
+		bus.rawInvokeServer = bus.cInvokeServer
+	end
+
 	bus.remoteHandler = function(self: any, callKind: string, sourceLabel: string, origFn: any, ...: any)
 		local co = coroutine.running()
 		if destroyed or (State._inMultiFire or 0) > 0 or (co and bus.activeThreads[co]) then
 			return origFn(self, ...)
 		end
+		if not (State.FastAttack or State.BossAura or State.MultiDameEnabled or State.PvPEnabled or mobConfig.AutoAim or mobConfig.AutoHunt or mobConfig.NoOverheat or (tonumber(State.ShotMultiplier) or 1) > 1) then
+			return origFn(self, ...)
+		end
 		if typeof(self) ~= "Instance" then
 			return origFn(self, ...)
 		end
-		local validType = (callKind == "FireServer" and self:IsA("RemoteEvent")) or (callKind == "InvokeServer" and self:IsA("RemoteFunction"))
+		-- Use .ClassName (pure __index, ZERO :IsA namecall) so L->namecall on caller thread is NEVER overwritten!
+		local cls = self.ClassName
+		local validType = (callKind == "FireServer" and cls == "RemoteEvent") or (callKind == "InvokeServer" and cls == "RemoteFunction")
 		if not validType then
 			return origFn(self, ...)
+		end
+		if cls == "RemoteEvent" and type(bus.cFireServer) == "function" then
+			origFn = bus.cFireServer
+		elseif cls == "RemoteFunction" and type(bus.cInvokeServer) == "function" then
+			origFn = bus.cInvokeServer
 		end
 
 		local remName = self.Name
@@ -14066,6 +14130,11 @@ local function installMultiBeamRemoteHook()
 				end
 			end
 			return origFn(self, ...)
+		elseif remName == "EvilTech" then
+			local act = select(1, ...)
+			if act ~= "hack" and act ~= "blast" then
+				return origFn(self, ...)
+			end
 		elseif GunOps.NON_COMBAT_REMOTES[remName] then
 			return origFn(self, ...)
 		end
@@ -14277,6 +14346,7 @@ local function installMultiBeamRemoteHook()
 	if not bus.ncHooked then
 		local hookmm = resolveExecGlobalFn("hookmetamethod")
 		local getncm = resolveExecGlobalFn("getnamecallmethod")
+		local setncm = resolveExecGlobalFn("setnamecallmethod")
 		if type(hookmm) == "function" and type(getncm) == "function" then
 			pcall(function()
 				local oldNamecall: any
@@ -14285,13 +14355,38 @@ local function installMultiBeamRemoteHook()
 						return nil
 					end
 					local method = getncm()
+					if method ~= "FireServer" and method ~= "fireserver" and method ~= "InvokeServer" and method ~= "invokeserver" then
+						return oldNamecall(self, ...)
+					end
 					local h = bus.remoteHandler
-					if type(h) == "function" then
-						if method == "FireServer" or method == "fireserver" then
-							return h(self, "FireServer", "Hook:__namecall", oldNamecall, ...)
-						elseif method == "InvokeServer" or method == "invokeserver" then
-							return h(self, "InvokeServer", "Hook:__namecall", oldNamecall, ...)
+					if type(h) == "function" and typeof(self) == "Instance" then
+						local cls = self.ClassName
+						if cls == "RemoteEvent" then
+							local directFire = bus.cFireServer
+							if type(directFire) == "function" then
+								return h(self, "FireServer", "Hook:__namecall", directFire, ...)
+							end
+							if type(setncm) == "function" then
+								return h(self, "FireServer", "Hook:__namecall", function(o: any, ...: any)
+									setncm(method)
+									return oldNamecall(o, ...)
+								end, ...)
+							end
+						elseif cls == "RemoteFunction" then
+							local directInvoke = bus.cInvokeServer
+							if type(directInvoke) == "function" then
+								return h(self, "InvokeServer", "Hook:__namecall", directInvoke, ...)
+							end
+							if type(setncm) == "function" then
+								return h(self, "InvokeServer", "Hook:__namecall", function(o: any, ...: any)
+									setncm(method)
+									return oldNamecall(o, ...)
+								end, ...)
+							end
 						end
+					end
+					if type(setncm) == "function" then
+						setncm(method)
 					end
 					return oldNamecall(self, ...)
 				end))
