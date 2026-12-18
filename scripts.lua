@@ -11281,6 +11281,11 @@ local mobConfig = {
 	VirtualInputHooked = false,
 	MultiBeamHookInstalled = false,
 	MouseIndexHookInstalled = false,
+	CursorOverUi = false,
+	ModalUiOpen = false,
+	LastUiCheckAt = 0,
+	SkillPauseUntil = 0,
+	ManualUnequipUntil = 0,
 	_inMultiFire = 0,
 	_inIndexHook = false,
 	_inScriptActivate = 0,
@@ -11293,6 +11298,8 @@ local GunOps: { [string]: any } = {
 	lastUiRefreshAt = 0,
 	scannedToolAt = setmetatable({}, { __mode = "k" }),
 	isPointInMenuFn = nil,
+	guiService = nil,
+	viBeganConn = nil,
 }
 local PvPOps: { [string]: any } = {
 	pvpToken = 0,
@@ -12022,6 +12029,119 @@ local function deactivateHeldWeapon(char: Model?)
 	end
 end
 
+local MODAL_SCREEN_NAMES: { [string]: boolean } = {
+	Carnet = true,
+	GameMenu = true,
+	ShopUI = true,
+	StashUI = true,
+	CraftAssembly = true,
+	BountyOfficeUI = true,
+	KeypadUI = true,
+	ScannerUI = true,
+	PortalMachineUI = true,
+	VehicleSelectUI = true,
+	TradeUI = true,
+	MortyUI = true,
+	MainMenu = true,
+	MemoryVault = true,
+	SettingsUI = true,
+	CodesUI = true,
+	SocialUI = true,
+}
+
+function GunOps.isCursorOverUi(mxOpt: number?, myOpt: number?): boolean
+	if destroyed then
+		return false
+	end
+	local mx, my = mxOpt, myOpt
+	if type(mx) ~= "number" or type(my) ~= "number" then
+		local okM, pos = pcall(function()
+			return UserInputService:GetMouseLocation()
+		end)
+		if not okM or not pos then
+			return false
+		end
+		mx, my = pos.X, pos.Y
+	end
+	if type(GunOps.isPointInMenuFn) == "function" then
+		local okW, inWind = pcall(GunOps.isPointInMenuFn, mx, my)
+		if okW and inWind then
+			return true
+		end
+	end
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then
+		return false
+	end
+	if not GunOps.guiService then
+		pcall(function()
+			GunOps.guiService = game:GetService("GuiService")
+		end)
+	end
+	local insetY = 0
+	local insetX = 0
+	if GunOps.guiService then
+		pcall(function()
+			local tl = GunOps.guiService:GetGuiInset()
+			insetX = tl.X
+			insetY = tl.Y
+		end)
+	end
+	local okG, objs = pcall(function()
+		return pg:GetGuiObjectsAtPosition(mx - insetX, my - insetY)
+	end)
+	if okG and type(objs) == "table" then
+		for _, obj in ipairs(objs) do
+			if typeof(obj) == "Instance" and obj:IsA("GuiObject") and obj.Visible then
+				if obj:IsA("GuiButton") or obj:IsA("TextBox") then
+					return true
+				end
+				if obj.Active and obj.BackgroundTransparency < 0.90 and not (obj.Size.X.Scale >= 0.9 and obj.Size.Y.Scale >= 0.9) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+function GunOps.isGameModalOpen(): boolean
+	if UserInputService:GetFocusedTextBox() ~= nil or LocalPlayer:GetAttribute("InMenu") == true then
+		return true
+	end
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then
+		return false
+	end
+	for _, gui in ipairs(pg:GetChildren()) do
+		if gui:IsA("ScreenGui") and gui.Enabled and MODAL_SCREEN_NAMES[gui.Name] then
+			if gui.Name == "GameMenu" then
+				local shade = gui:FindFirstChild("MenuShade")
+				if shade and shade:IsA("GuiObject") and shade.Visible then
+					return true
+				end
+			else
+				for _, ch in ipairs(gui:GetChildren()) do
+					if ch:IsA("GuiObject") and ch.Visible and ch.Name ~= "TopBar" and ch.AbsoluteSize.Y > 140 then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+function GunOps.refreshUiBlockFlags(forceNow: boolean?)
+	local now = os.clock()
+	if not forceNow and (now - (State.LastUiCheckAt or 0)) < 0.06 then
+		return
+	end
+	State.LastUiCheckAt = now
+	State.CursorOverUi = GunOps.isCursorOverUi()
+	State.ModalUiOpen = GunOps.isGameModalOpen()
+end
+
 local function isCombatYielded(char: Model?, _root: BasePart?): (boolean, string)
 	if State.PauseOnRegen then
 		local isRegenAttr = (char and char:GetAttribute("Regenerating") == true)
@@ -12051,11 +12171,22 @@ local function isCombatYielded(char: Model?, _root: BasePart?): (boolean, string
 	if char and (char:GetAttribute("MechGrab") == true or char:GetAttribute("MechClinging") == true) then
 		return true, "Mech Grab/Cling"
 	end
-	if os.clock() < (State.MechManualPauseUntil or 0) then
+	local now = os.clock()
+	if now < (State.MechManualPauseUntil or 0) then
 		return true, "Mech Action"
+	end
+	if now < (State.SkillPauseUntil or 0) then
+		return true, "Skill/UI Action"
 	end
 	if char and State.UserUnequippedForMech and char:GetAttribute("MechDeployed") == true and (not held) then
 		return true, "Mech Unarmed"
+	end
+	if UserInputService:GetFocusedTextBox() ~= nil then
+		return true, "Typing"
+	end
+	GunOps.refreshUiBlockFlags(false)
+	if State.ModalUiOpen then
+		return true, "Menu/UI Open"
 	end
 
 	return false, ""
@@ -12071,6 +12202,10 @@ local function disconnectInteractionWatchers()
 		pcall(function() c:Disconnect() end)
 	end
 	table.clear(interactionCharConns)
+	if GunOps.viBeganConn then
+		pcall(function() GunOps.viBeganConn:Disconnect() end)
+		GunOps.viBeganConn = nil
+	end
 end
 
 local function bindInteractionChar(char: Model?)
@@ -12079,6 +12214,7 @@ local function bindInteractionChar(char: Model?)
 	end
 	table.clear(interactionCharConns)
 	State.UserUnequippedForMech = false
+	State.ManualUnequipUntil = 0
 	if not char then
 		return
 	end
@@ -12109,21 +12245,52 @@ local function bindInteractionChar(char: Model?)
 		end
 		if (os.clock() - (State.LastScriptEquipAt or 0)) > 0.30 then
 			State.UserUnequippedForMech = false
+			State.ManualUnequipUntil = 0
 		end
 	end))
 	table.insert(interactionCharConns, char.ChildRemoved:Connect(function(ch: Instance)
 		if destroyed or not ch:IsA("Tool") then
 			return
 		end
-		if (os.clock() - (State.LastScriptEquipAt or 0)) > 0.30 then
+		if (os.clock() - (State.LastScriptEquipAt or 0)) > 0.35 then
 			local collecting = (matMod and type(matMod.IsAutoCollecting) == "function" and matMod:IsAutoCollecting()) or false
-			if not collecting and char:GetAttribute("MechDeployed") == true and (State.BossAura or mobConfig.AutoHunt) then
-				State.UserUnequippedForMech = true
-				State.MechManualPauseUntil = math.max(State.MechManualPauseUntil or 0, os.clock() + 0.6)
+			if not collecting and (State.BossAura or mobConfig.AutoHunt or State.PvPEnabled or State.FastAttack) then
+				State.ManualUnequipUntil = math.max(State.ManualUnequipUntil or 0, os.clock() + 3.0)
+				if char:GetAttribute("MechDeployed") == true then
+					State.UserUnequippedForMech = true
+					State.MechManualPauseUntil = math.max(State.MechManualPauseUntil or 0, os.clock() + 0.8)
+				end
 				deactivateHeldWeapon(char)
 			end
 		end
 	end))
+end
+
+function GunOps.handleActionKey(kc: Enum.KeyCode)
+	local char = LocalPlayer.Character
+	local now = os.clock()
+	if kc == Enum.KeyCode.R then
+		if State.PauseOnRegen then
+			State.RegenPauseUntil = math.max(State.RegenPauseUntil or 0, now + 3.2)
+			deactivateHeldWeapon(char)
+		end
+	elseif kc == Enum.KeyCode.T then
+		State.MechManualPauseUntil = math.max(State.MechManualPauseUntil or 0, now + 1.1)
+		deactivateHeldWeapon(char)
+	elseif (kc == Enum.KeyCode.F or kc == Enum.KeyCode.G or kc == Enum.KeyCode.X) and char and char:GetAttribute("MechDeployed") == true then
+		State.MechManualPauseUntil = math.max(State.MechManualPauseUntil or 0, now + 1.25)
+		deactivateHeldWeapon(char)
+	elseif kc == Enum.KeyCode.N or kc == Enum.KeyCode.Backquote or kc == Enum.KeyCode.J or kc == Enum.KeyCode.Tab then
+		State.ManualMouseHeld = false
+		State.SkillPauseUntil = math.max(State.SkillPauseUntil or 0, now + 0.45)
+		deactivateHeldWeapon(char)
+		task.defer(function()
+			GunOps.refreshUiBlockFlags(true)
+		end)
+	elseif kc == Enum.KeyCode.Q or kc == Enum.KeyCode.E or kc == Enum.KeyCode.C or kc == Enum.KeyCode.Z or kc == Enum.KeyCode.V or kc == Enum.KeyCode.F or kc == Enum.KeyCode.G or kc == Enum.KeyCode.X then
+		State.SkillPauseUntil = math.max(State.SkillPauseUntil or 0, now + 0.65)
+		deactivateHeldWeapon(char)
+	end
 end
 
 local function ensureInteractionWatchers()
@@ -12136,34 +12303,41 @@ local function ensureInteractionWatchers()
 			return
 		end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			if not gameProcessed then
+			GunOps.refreshUiBlockFlags(true)
+			if not gameProcessed and not State.CursorOverUi and not State.ModalUiOpen and not UserInputService:GetFocusedTextBox() then
 				State.ManualMouseHeld = true
+			else
+				State.ManualMouseHeld = false
 			end
 			return
 		end
-		if gameProcessed then
+		if gameProcessed or UserInputService:GetFocusedTextBox() then
 			return
 		end
-		local kc = input.KeyCode
-		local char = LocalPlayer.Character
-		if kc == Enum.KeyCode.R then
-			if State.PauseOnRegen then
-				State.RegenPauseUntil = math.max(State.RegenPauseUntil or 0, os.clock() + 3.0)
-				deactivateHeldWeapon(char)
-			end
-		elseif kc == Enum.KeyCode.T then
-			State.MechManualPauseUntil = math.max(State.MechManualPauseUntil or 0, os.clock() + 0.9)
-			deactivateHeldWeapon(char)
-		elseif (kc == Enum.KeyCode.F or kc == Enum.KeyCode.G or kc == Enum.KeyCode.X) and char and char:GetAttribute("MechDeployed") == true then
-			State.MechManualPauseUntil = math.max(State.MechManualPauseUntil or 0, os.clock() + 1.15)
-			deactivateHeldWeapon(char)
-		end
+		GunOps.handleActionKey(input.KeyCode)
 	end))
 	table.insert(interactionConns, UserInputService.InputEnded:Connect(function(input: InputObject)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			State.ManualMouseHeld = false
 		end
 	end))
+	table.insert(interactionConns, UserInputService.WindowFocusReleased:Connect(function()
+		State.ManualMouseHeld = false
+	end))
+	pcall(function()
+		local viMod = ReplicatedStorage:FindFirstChild("VirtualInput")
+		if viMod and viMod:IsA("ModuleScript") then
+			local okReq, viTbl = pcall(require, viMod)
+			if okReq and type(viTbl) == "table" and type(viTbl.began) == "function" then
+				GunOps.viBeganConn = viTbl.began(function(inp: any, gp: boolean)
+					if destroyed or gp then return end
+					if inp and inp.Virtual == true and inp.KeyCode then
+						GunOps.handleActionKey(inp.KeyCode)
+					end
+				end)
+			end
+		end
+	end)
 	bindInteractionChar(LocalPlayer.Character)
 	table.insert(interactionConns, LocalPlayer.CharacterAdded:Connect(bindInteractionChar))
 end
@@ -12507,7 +12681,7 @@ local function uninstallAimHook(forceRestore: boolean?)
 	pcall(function()
 		LocalPlayer:SetAttribute("AimCenter", nil)
 	end)
-	local anyAimNeeded = (not forceRestore) and (State.BossAura or mobConfig.AutoAim or mobConfig.AutoHunt or (State.MultiDameEnabled and State.MultiDameAutoAim))
+	local anyAimNeeded = (not forceRestore) and (State.PvPEnabled or State.BossAura or mobConfig.AutoAim or mobConfig.AutoHunt or (State.MultiDameEnabled and State.MultiDameAutoAim))
 	if not anyAimNeeded then
 		local bus = GunOps.ensureHookBus()
 		bus.aimHandler = nil
@@ -12646,13 +12820,29 @@ local function installAimHook()
 		if not mouseObj or not rawequal(self, mouseObj) or State.HoldingPortalGun then
 			return origIndex(self, key)
 		end
-		local yNow, _ = isCombatYielded(LocalPlayer.Character, nil)
-		if yNow then
+		-- Never alter Mouse.X / Mouse.Y so HUD, Notebook, Shop & button clicks work accurately
+		if key ~= "Hit" and key ~= "Target" and key ~= "Origin" and key ~= "UnitRay" then
 			return origIndex(self, key)
 		end
 		local aimPos = State.LockedAimPos
 		local aimActive = typeof(aimPos) == "Vector3" and (State.PvPEnabled or State.BossAura or mobConfig.AutoAim or mobConfig.AutoHunt or (State.MultiDameEnabled and State.MultiDameAutoAim))
-		if not aimActive then
+		if not aimActive or State.CursorOverUi or State.ModalUiOpen then
+			return origIndex(self, key)
+		end
+		local now = os.clock()
+		if now < (State.RegenPauseUntil or 0) or now < (State.MechManualPauseUntil or 0) or now < (State.SkillPauseUntil or 0) then
+			return origIndex(self, key)
+		end
+		State._inIndexHook = true
+		local yNow = (LocalPlayer:GetAttribute("Regenerating") == true) or (LocalPlayer:GetAttribute("Crawling") == true)
+		if not yNow then
+			local ch = LocalPlayer.Character
+			if ch and (ch:GetAttribute("Regenerating") == true or ch:GetAttribute("MechGrab") == true or ch:GetAttribute("MechClinging") == true) then
+				yNow = true
+			end
+		end
+		State._inIndexHook = false
+		if yNow then
 			return origIndex(self, key)
 		end
 
@@ -12679,30 +12869,6 @@ local function installAimHook()
 			local orig = State.LockedOriginPos
 			if typeof(orig) == "Vector3" and ((aimPos :: Vector3) - (orig :: Vector3)).Magnitude > 0.05 then
 				return Ray.new(orig :: Vector3, ((aimPos :: Vector3) - (orig :: Vector3)).Unit)
-			end
-		elseif key == "X" or key == "Y" then
-			if State.PvPEnabled or State.BossAura or mobConfig.AutoAim or (State.MultiDameEnabled and State.MultiDameAutoAim) then
-				State._inIndexHook = true
-				local okS, resVal = pcall(function()
-					local cam = workspace.CurrentCamera
-					if not cam then
-						return nil
-					end
-					local rawX = origIndex(self, "X")
-					local rawY = origIndex(self, "Y")
-					if type(GunOps.isPointInMenuFn) == "function" and type(rawX) == "number" and type(rawY) == "number" and GunOps.isPointInMenuFn(rawX, rawY) then
-						return nil
-					end
-					local v, inView = cam:WorldToScreenPoint(aimPos :: Vector3)
-					if inView and v.Z > 0.5 then
-						return (key == "X") and v.X or v.Y
-					end
-					return nil
-				end)
-				State._inIndexHook = false
-				if okS and type(resVal) == "number" then
-					return resVal
-				end
 			end
 		end
 		return origIndex(self, key)
@@ -13109,6 +13275,32 @@ GunOps.NON_COMBAT_REMOTES = {
 	CruiserHome = true,
 	WeaponMods = true,
 	PortalMachine = true,
+	RedeemCode = true,
+	BountyOffice = true,
+	GunStyle = true,
+	MemoryVaultFn = true,
+	EvilScan = true,
+	EyeScan = true,
+	MortyFn = true,
+	PortalColorFn = true,
+	PortalSoundFn = true,
+	JobAction = true,
+	DuoFn = true,
+	ResetSave = true,
+	EmoteAction = true,
+	DropItem = true,
+	GiveItem = true,
+	ToggleGear = true,
+	DimensionScan = true,
+	AdminAction = true,
+	GarageConfig = true,
+	MyHouse = true,
+	NPCTalk = true,
+	DailyGift = true,
+	TradeFn = true,
+	ButterBot = true,
+	ReportBug = true,
+	RequestVoice = true,
 }
 
 GunOps.HEAL_ITEM_SET = {
@@ -13445,8 +13637,8 @@ local function getBestBossOrMobTarget(maxRange: number?, bossMaxRange: number?):
 	return nil
 end
 
-syncServerAimToPosition = function(aimPos: Vector3, faceTarget: boolean?)
-	local char, hum, root = getCharParts()
+syncServerAimToPosition = function(aimPos: Vector3, _faceTarget: boolean?)
+	local char, _, root = getCharParts()
 	if not char or not root then
 		return
 	end
@@ -13466,13 +13658,8 @@ syncServerAimToPosition = function(aimPos: Vector3, faceTarget: boolean?)
 	local delta = aimPos - shoulderPos
 	if delta.Magnitude > 0.05 then
 		local unitDir = delta.Unit
-		-- Override MovementClient right-arm & gun-muzzle direction so physical Muzzle points at target
-		pcall(function()
-			char:SetAttribute("EvilBlastUntil", workspace:GetServerTimeNow() + 0.45)
-			char:SetAttribute("EvilBlastDir", unitDir)
-		end)
 		local now = os.clock()
-		if now - lastServerArmAimAt >= 0.04 then
+		if now - lastServerArmAimAt >= 0.14 then
 			lastServerArmAimAt = now
 			if not ArmAimRemote or not ArmAimRemote.Parent then
 				ArmAimRemote = ReplicatedStorage:FindFirstChild("ArmAim")
@@ -13480,13 +13667,6 @@ syncServerAimToPosition = function(aimPos: Vector3, faceTarget: boolean?)
 			if ArmAimRemote and ArmAimRemote:IsA("RemoteEvent") then
 				GunOps.callUnwrapped(ArmAimRemote.FireServer, ArmAimRemote, unitDir)
 			end
-		end
-	end
-
-	if faceTarget and (not hum or not hum.SeatPart) and not State.Dodging and char:GetAttribute("Dodging") ~= true then
-		local lookAtPos = Vector3.new(aimPos.X, root.Position.Y, aimPos.Z)
-		if (lookAtPos - root.Position).Magnitude > 0.25 then
-			root.CFrame = CFrame.lookAt(root.Position, lookAtPos)
 		end
 	end
 end
@@ -13850,41 +14030,50 @@ local function installMultiBeamRemoteHook()
 			return origFn(self, ...)
 		end
 
-		local packed = table.pack(...)
-		local argsN = packed.n
-		local char, _, root = getCharParts()
-		local held = char and char:FindFirstChildOfClass("Tool") or nil
 		local remName = self.Name
-
-		-- Manual / UI interaction detection (Regen / Heal / Mech) before non-combat early exit
-		if callKind == "FireServer" then
-			if remName == "RequestRegen" then
-				if State.PauseOnRegen then
-					State.RegenPauseUntil = math.max(State.RegenPauseUntil or 0, os.clock() + 3.2)
-					task.defer(function()
-						deactivateHeldWeapon(char)
-					end)
-				end
-			elseif remName == "UseItem" then
-				local itemId = tostring(packed[1] or "")
+		if remName == "RequestRegen" then
+			if callKind == "FireServer" and State.PauseOnRegen then
+				State.RegenPauseUntil = math.max(State.RegenPauseUntil or 0, os.clock() + 3.2)
+				task.defer(function()
+					deactivateHeldWeapon(LocalPlayer.Character)
+				end)
+			end
+			return origFn(self, ...)
+		elseif remName == "OpenCarnet" or remName == "InventorySync" or remName == "OpenMainMenu" or remName == "OpenCrafting" or remName == "OpenStash" or remName == "OpenBountyOffice" then
+			State.SkillPauseUntil = math.max(State.SkillPauseUntil or 0, os.clock() + 0.35)
+			return origFn(self, ...)
+		elseif remName == "UseItem" then
+			if callKind == "FireServer" then
+				local itemId = tostring(select(1, ...) or "")
 				if GunOps.HEAL_ITEM_SET[itemId] and State.PauseOnRegen then
 					State.RegenPauseUntil = math.max(State.RegenPauseUntil or 0, os.clock() + 2.4)
 					task.defer(function()
-						deactivateHeldWeapon(char)
+						deactivateHeldWeapon(LocalPlayer.Character)
 					end)
 				end
-			elseif remName == "CyberArm" then
-				local act = tostring(packed[1] or "")
+			end
+			return origFn(self, ...)
+		elseif remName == "CyberArm" then
+			if callKind == "FireServer" then
+				local act = tostring(select(1, ...) or "")
 				if act == "toggle" then
-					State.MechManualPauseUntil = math.max(State.MechManualPauseUntil or 0, os.clock() + 0.9)
+					State.MechManualPauseUntil = math.max(State.MechManualPauseUntil or 0, os.clock() + 1.0)
 					task.defer(function()
-						deactivateHeldWeapon(char)
+						deactivateHeldWeapon(LocalPlayer.Character)
 					end)
 				elseif act == "grab" or act == "cling" or act == "slam" or act == "strike" then
 					State.MechManualPauseUntil = math.max(State.MechManualPauseUntil or 0, os.clock() + 1.15)
 				end
 			end
+			return origFn(self, ...)
+		elseif GunOps.NON_COMBAT_REMOTES[remName] then
+			return origFn(self, ...)
 		end
+
+		local packed = table.pack(...)
+		local argsN = packed.n
+		local char, _, root = getCharParts()
+		local held = char and char:FindFirstChildOfClass("Tool") or nil
 
 		if not GunOps.isCombatRemoteCall(self, packed, argsN, char, held) then
 			return origFn(self, ...)
@@ -14019,13 +14208,13 @@ local function installMultiBeamRemoteHook()
 		end
 		State.TotalMultiShotsSent = (State.TotalMultiShotsSent or 0) + 1 + instantCopies
 
-		if streamCopies > 0 and (State.ActiveStreamCount or 0) < 4 then
+		if streamCopies > 0 and (State.ActiveStreamCount or 0) < 2 then
 			State.ActiveStreamCount = (State.ActiveStreamCount or 0) + 1
 			local baseTemplate = GunOps.copyPackedArgs(packed, argsN)
 			task.spawn(function()
 				for _ = 1, streamCopies do
-					task.wait(State.FastAttack and 0.015 or 0.022)
-					if destroyed or (not State.FastAttack and not State.PvPEnabled and not State.BossAura and not State.MultiDameEnabled and (tonumber(State.ShotMultiplier) or 1) <= 1) then
+					task.wait(0.03)
+					if destroyed or (not State.MultiDameEnabled and (tonumber(State.ShotMultiplier) or 1) <= 1) then
 						break
 					end
 					local cNow, hNow, rNow = getCharParts()
@@ -14113,7 +14302,8 @@ local function installMultiBeamRemoteHook()
 		end
 	end
 
-	if not bus.fnFireHooked then
+	-- Only hook FireServer / InvokeServer directly if __namecall hook was unavailable (avoids dual-trampoline overhead/conflicts)
+	if not bus.ncHooked and not bus.fnFireHooked then
 		local hookfn = resolveExecGlobalFn("hookfunction")
 		if type(hookfn) == "function" then
 			pcall(function()
@@ -14139,7 +14329,7 @@ local function installMultiBeamRemoteHook()
 		end
 	end
 
-	if not bus.fnInvokeHooked then
+	if not bus.ncHooked and not bus.fnInvokeHooked then
 		local hookfn = resolveExecGlobalFn("hookfunction")
 		if type(hookfn) == "function" then
 			pcall(function()
@@ -14309,16 +14499,11 @@ function GunOps.triggerToolActivate(tool: Tool)
 	end
 	local charNow = LocalPlayer.Character
 	local yieldedNow, _ = isCombatYielded(charNow, nil)
-	if yieldedNow then
+	if yieldedNow or State.CursorOverUi or State.ModalUiOpen then
 		return
 	end
 	local prevSigTick = State.LastActivatedSignalTick or 0
 	State._inScriptActivate = os.clock()
-	if GunOps.shouldUseCenterAim() then
-		pcall(function()
-			LocalPlayer:SetAttribute("AimCenter", true)
-		end)
-	end
 	pcall(function()
 		tool:Activate()
 	end)
@@ -14326,14 +14511,9 @@ function GunOps.triggerToolActivate(tool: Tool)
 		if tool and tool.Parent then
 			pcall(function() tool:Deactivate() end)
 		end
-		if not State.AuraHoldingActivated then
-			pcall(function()
-				LocalPlayer:SetAttribute("AimCenter", nil)
-			end)
-		end
 	end)
 	task.defer(function()
-		if destroyed or not tool.Parent then
+		if destroyed or not tool.Parent or State.CursorOverUi or State.ModalUiOpen then
 			return
 		end
 		if (State.LastActivatedSignalTick or 0) <= prevSigTick and not (State.CapturedByTool and State.CapturedByTool[tool.Name]) then
@@ -14457,25 +14637,21 @@ local function pulseWeaponOnce(char: Model, root: BasePart, held: Tool?, aimPos:
 	local tRoot = target and target.root or State.LockedTargetRoot
 
 	local mult = (State.BossAura or State.MultiDameEnabled or State.PvPEnabled or State.FastAttack) and math.clamp(math.round(tonumber(State.ShotMultiplier) or 1), 1, 100) or 1
-	local auraBurst = (isAuraAutoTap or State.FastAttack) and math.min(math.max(mult, State.FastAttack and 3 or 1), 12) or math.min(mult, 6)
+	local auraBurst = (State.MultiDameEnabled or State.BossAura) and math.min(math.max(mult, 1), 10) or 1
 	local firedCaptured = fireDirectWeaponRemote(char, root, held, aimPos, tModel, tRoot, auraBurst, aimPart)
 
 	local nowClk = os.clock()
 	if firedCaptured then
-		-- Direct remote burst already succeeded cleanly; release any stale client Activate/AimCenter latch so Regen & Mech stay responsive
 		if State.AuraHoldingActivated then
 			State.AuraHoldingActivated = false
 			State.AuraHeldTool = nil
 			pcall(function() held:Deactivate() end)
 		end
-		pcall(function()
-			LocalPlayer:SetAttribute("AimCenter", nil)
-		end)
 		return
 	end
 
 	if isAuraAutoTap then
-		local tapDelay = State.FastAttack and math.clamp(tonumber(State.FastAttackSpeed) or 0.025, 0.015, 0.12) or 0.14
+		local tapDelay = State.FastAttack and 0.22 or 0.28
 		if nowClk - (State.LastBootstrapAt or 0) >= tapDelay then
 			State.LastBootstrapAt = nowClk
 			burstToolLastAt[held] = nowClk
@@ -14484,8 +14660,11 @@ local function pulseWeaponOnce(char: Model, root: BasePart, held: Tool?, aimPos:
 			GunOps.triggerToolActivate(held)
 		end
 	else
-		burstToolLastAt[held] = nowClk
-		GunOps.triggerToolActivate(held)
+		if nowClk - (State.LastBootstrapAt or 0) >= 0.16 then
+			State.LastBootstrapAt = nowClk
+			burstToolLastAt[held] = nowClk
+			GunOps.triggerToolActivate(held)
+		end
 	end
 end
 
@@ -14761,10 +14940,10 @@ local function startBossAuraLoop(myToken: number)
 			State.LockedAimPart = aimPart
 			syncServerAimToPosition(aimPos, true)
 
-			-- Channel 1 — Keep Guns out when AutoEquipGun is enabled (never override Regen/Heal or Mech unarmed mode)
+			-- Channel 1 — Keep Guns out when AutoEquipGun is enabled (never override Regen/Heal, manual unequip, or Mech unarmed mode)
 			local held = char:FindFirstChildOfClass("Tool")
 			local isTeleportingNow = (matMod and type(matMod.IsAutoCollecting) == "function" and matMod:IsAutoCollecting()) or false
-			local mechLockout = State.UserUnequippedForMech and char:GetAttribute("MechDeployed") == true and (not held)
+			local mechLockout = (char:GetAttribute("MechDeployed") == true and not held) or (os.clock() < (State.ManualUnequipUntil or 0))
 			if not isTeleportingNow and State.AutoEquipGun and not mechLockout then
 				if State.MultiGunCycle then
 					local guns = GunOps.getAllOwnedGuns()
@@ -14810,7 +14989,7 @@ local function startBossAuraLoop(myToken: number)
 			fireAuxiliaryCombatChannels(char, root, target, aimPos)
 			GunOps.bumpUiRefresh(false)
 
-			task.wait(State.FastAttack and math.clamp(tonumber(State.FastAttackSpeed) or 0.025, 0.015, 0.12) or 0.05)
+			task.wait(State.FastAttack and math.clamp(tonumber(State.FastAttackSpeed) or 0.045, 0.045, 0.20) or 0.055)
 		end
 
 		if not State.BossAura then
@@ -15025,6 +15204,9 @@ local function refreshRuntimeLoop()
 		or guardConfig.AutoHeal
 		or guardConfig.AutoEscapeHome
 		or mobConfig.AutoAim
+		or State.PvPEnabled
+		or State.BossAura
+		or State.FastAttack
 		or (State.MultiDameEnabled and State.MultiDameAutoAim)
 		or mobConfig.MobEsp
 		or mobConfig.NoOverheat
@@ -15036,6 +15218,7 @@ local function refreshRuntimeLoop()
 				return
 			end
 			GunOps.updateHoldingPortalGun()
+			GunOps.refreshUiBlockFlags(false)
 			if mobConfig.NoOverheat or State.AutoNoOverheat then
 				local chNow = LocalPlayer.Character
 				resetGunHeatAndLocks(chNow and chNow:FindFirstChildOfClass("Tool") or nil)
@@ -15057,7 +15240,7 @@ local function refreshRuntimeLoop()
 			clearMobEsp()
 		end
 	end
-	if not (mobConfig.AutoAim or mobConfig.AutoHunt or State.BossAura or (State.MultiDameEnabled and State.MultiDameAutoAim)) then
+	if not (mobConfig.AutoAim or mobConfig.AutoHunt or State.PvPEnabled or State.BossAura or (State.MultiDameEnabled and State.MultiDameAutoAim)) then
 		uninstallAimHook()
 	end
 end
@@ -16187,52 +16370,45 @@ end
 function PvPOps.startFastHoldLoop(myToken: number)
 	task.spawn(function()
 		while State.FastAttack and myToken == PvPOps.fastHoldToken and not destroyed do
+			if State.ManualMouseHeld and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+				State.ManualMouseHeld = false
+			end
 			if State.ManualMouseHeld and not State.BossAura and not mobConfig.AutoHunt and not (State.PvPEnabled and State.PvPAutoShoot) then
+				GunOps.refreshUiBlockFlags(false)
 				local char, hum, root = getCharParts()
-				if char and hum and root and hum.Health > 0 then
+				if char and hum and root and hum.Health > 0 and not State.CursorOverUi and not State.ModalUiOpen then
 					local yielded, _ = isCombatYielded(char, root)
 					if not yielded then
-						local overMenu = false
-						if type(GunOps.isPointInMenuFn) == "function" then
-							pcall(function()
-								local pos = UserInputService:GetMouseLocation()
-								if GunOps.isPointInMenuFn(pos.X, pos.Y) then
-									overMenu = true
-								end
-							end)
-						end
-						if not overMenu then
-							local held = char:FindFirstChildOfClass("Tool")
-							if held and not isPortalGunTool(held) and GunOps.HEAL_ITEM_SET[held.Name] ~= true then
-								clearWeaponHeat(char, held)
-								local aimPos: Vector3
-								local aimPart: BasePart? = nil
-								local targetObj: any = nil
-								if State.PvPEnabled and State.PvPHasActiveTarget and State.LockedTargetModel and typeof(State.LockedAimPos) == "Vector3" then
-									aimPos = State.LockedAimPos
-									aimPart = State.LockedAimPart
-									targetObj = { model = State.LockedTargetModel, root = State.LockedTargetRoot, pos = aimPos, isPlayer = true }
-								elseif mobConfig.AutoAim or (State.MultiDameEnabled and State.MultiDameAutoAim) then
-									local mTgt = getBestBossOrMobTarget(165, 185)
-									if mTgt then
-										targetObj = mTgt
-										aimPos, aimPart = GunOps.getTargetAimPointAndPart(mTgt, char, root)
-									else
-										aimPos, aimPart = GunOps.getManualCrosshairAim(char, root)
-									end
+						local held = char:FindFirstChildOfClass("Tool")
+						if held and not isPortalGunTool(held) and GunOps.HEAL_ITEM_SET[held.Name] ~= true then
+							clearWeaponHeat(char, held)
+							local aimPos: Vector3
+							local aimPart: BasePart? = nil
+							local targetObj: any = nil
+							if State.PvPEnabled and State.PvPHasActiveTarget and State.LockedTargetModel and typeof(State.LockedAimPos) == "Vector3" then
+								aimPos = State.LockedAimPos
+								aimPart = State.LockedAimPart
+								targetObj = { model = State.LockedTargetModel, root = State.LockedTargetRoot, pos = aimPos, isPlayer = true }
+							elseif mobConfig.AutoAim or (State.MultiDameEnabled and State.MultiDameAutoAim) then
+								local mTgt = getBestBossOrMobTarget(165, 185)
+								if mTgt then
+									targetObj = mTgt
+									aimPos, aimPart = GunOps.getTargetAimPointAndPart(mTgt, char, root)
 								else
 									aimPos, aimPart = GunOps.getManualCrosshairAim(char, root)
 								end
-								if targetObj and ((aimPos - root.Position).Magnitude <= 35) then
-									pulseTouchHitboxAura(char, targetObj)
-								end
-								pulseWeaponOnce(char, root, held, aimPos, targetObj, true, aimPart)
+							else
+								aimPos, aimPart = GunOps.getManualCrosshairAim(char, root)
 							end
+							if targetObj and ((aimPos - root.Position).Magnitude <= 35) then
+								pulseTouchHitboxAura(char, targetObj)
+							end
+							pulseWeaponOnce(char, root, held, aimPos, targetObj, true, aimPart)
 						end
 					end
 				end
 			end
-			task.wait(State.ManualMouseHeld and math.clamp(tonumber(State.FastAttackSpeed) or 0.025, 0.015, 0.12) or 0.06)
+			task.wait(State.ManualMouseHeld and math.clamp(tonumber(State.FastAttackSpeed) or 0.045, 0.045, 0.20) or 0.07)
 		end
 	end)
 end
@@ -16316,16 +16492,18 @@ function PvPOps.startLoop(myToken: number)
 				end
 			end
 
-			if State.PvPAutoShoot then
+			local myPvpOff = (tonumber(LocalPlayer:GetAttribute("PvPOffUntil")) or 0) - srvNow
+			local canAttackTarget = (not target.isProtected) and (myPvpOff <= 0)
+			if State.PvPAutoShoot and canAttackTarget and not State.CursorOverUi and not State.ModalUiOpen then
 				local held = char:FindFirstChildOfClass("Tool")
 				local isTeleportingNow = (matMod and type(matMod.IsAutoCollecting) == "function" and matMod:IsAutoCollecting()) or false
-				local mechLockout = State.UserUnequippedForMech and char:GetAttribute("MechDeployed") == true and (not held)
+				local mechLockout = (char:GetAttribute("MechDeployed") == true and not held) or (os.clock() < (State.ManualUnequipUntil or 0))
 				if not isTeleportingNow and State.AutoEquipGun and not mechLockout then
 					if State.MultiGunCycle then
 						local guns = GunOps.getAllOwnedGuns()
 						if #guns >= 2 then
 							local nowC = os.clock()
-							if (not held or not GunOps.isGunTool(held)) or (nowC - (State.LastGunCycleAt or 0) >= (State.FastAttack and 0.08 or 0.14)) then
+							if (not held or not GunOps.isGunTool(held)) or (nowC - (State.LastGunCycleAt or 0) >= (State.FastAttack and 0.10 or 0.16)) then
 								State.LastGunCycleAt = nowC
 								State.GunCycleIdx = ((State.GunCycleIdx or 0) % #guns) + 1
 								local nextGun = guns[State.GunCycleIdx]
@@ -16349,7 +16527,7 @@ function PvPOps.startLoop(myToken: number)
 					end
 
 					local heldIsWeapon = held and (GunOps.isGunTool(held) or MELEE_TOOLS[held.Name] ~= nil) or false
-					if not heldIsWeapon then
+					if not heldIsWeapon and not held then
 						local preferM = (target.dist or 999) <= 10 and pickBestWeaponTool(false) == nil
 						held = equipBestWeapon(preferM and "melee" or "ranged") or equipBestWeapon("melee")
 					end
@@ -16359,14 +16537,13 @@ function PvPOps.startLoop(myToken: number)
 					pulseWeaponOnce(char, root, held, aimPos, target, true, headPart)
 				end
 
-				if (target.dist or 999) <= 35 then
+				if (target.dist or 999) <= 28 then
 					pulseTouchHitboxAura(char, target)
 				end
-				fireAuxiliaryCombatChannels(char, root, target, aimPos)
 			end
 
 			GunOps.bumpUiRefresh(false)
-			task.wait(State.FastAttack and math.clamp(tonumber(State.FastAttackSpeed) or 0.025, 0.015, 0.12) or 0.05)
+			task.wait(State.FastAttack and math.clamp(tonumber(State.FastAttackSpeed) or 0.045, 0.045, 0.20) or 0.055)
 		end
 
 		if not State.PvPEnabled then
@@ -16443,18 +16620,20 @@ end
 
 function Combat:SetFastAttack(enabled: boolean, speedSec: number?)
 	if speedSec ~= nil then
-		State.FastAttackSpeed = math.clamp(tonumber(speedSec) or 0.025, 0.015, 0.15)
+		State.FastAttackSpeed = math.clamp(tonumber(speedSec) or 0.045, 0.045, 0.20)
 	end
 	State.FastAttack = enabled == true
 	PvPOps.fastHoldToken += 1
 	if State.FastAttack then
 		ensureInteractionWatchers()
+		GunOps.refreshUiBlockFlags(true)
 		State.AutoNoOverheat = true
 		local chNow = LocalPlayer.Character
 		clearWeaponHeat(chNow, chNow and chNow:FindFirstChildOfClass("Tool") or nil)
 		installMultiBeamRemoteHook()
 		PvPOps.startFastHoldLoop(PvPOps.fastHoldToken)
 	else
+		State.ManualMouseHeld = false
 		State.AutoNoOverheat = mobConfig.NoOverheat or State.BossAura or State.MultiDameEnabled or State.PvPEnabled
 	end
 	refreshWeaponHook()
@@ -16463,7 +16642,7 @@ function Combat:SetFastAttack(enabled: boolean, speedSec: number?)
 end
 
 function Combat:SetFastAttackSpeed(speedSec: number)
-	State.FastAttackSpeed = math.clamp(tonumber(speedSec) or 0.025, 0.015, 0.15)
+	State.FastAttackSpeed = math.clamp(tonumber(speedSec) or 0.045, 0.045, 0.20)
 	GunOps.bumpUiRefresh(true)
 end
 
@@ -16822,7 +17001,7 @@ function Combat:StopAll()
 	State.PvPAutoTurnOn = true
 	State.PvPSkipPartner = true
 	State.PvPRange = 250
-	State.FastAttackSpeed = 0.025
+	State.FastAttackSpeed = 0.045
 	State.ManualMouseHeld = false
 	State.ShotMultiplier = 1
 	State.PauseOnRegen = true
@@ -16832,6 +17011,10 @@ function Combat:StopAll()
 	State.PausedReason = ""
 	State.RegenPauseUntil = 0
 	State.MechManualPauseUntil = 0
+	State.SkillPauseUntil = 0
+	State.ManualUnequipUntil = 0
+	State.CursorOverUi = false
+	State.ModalUiOpen = false
 	guardConfig.AntiVoid = false
 	guardConfig.AutoHeal = false
 	guardConfig.AutoEscapeHome = false
@@ -17221,7 +17404,7 @@ Combat:SetPauseOnRegen(true)
 Combat:SetAutoEquipGun(true)
 Combat:SetAuraUseMech(false)
 Combat:SetBossAura(false, 85)
-Combat:SetFastAttack(false, 0.02)
+Combat:SetFastAttack(false, 0.045)
 Combat:SetPvPEnabled(false, 300)
 Combat:SetPvPAutoShoot(true)
 Combat:SetPvPTargetUserId(0)
@@ -17449,7 +17632,7 @@ do
 		Value = false,
 		Callback = function(on: boolean)
 			if _isResetting or _isSilentSync then return end
-			Combat:SetFastAttack(on == true, 0.02)
+			Combat:SetFastAttack(on == true, 0.045)
 		end,
 	})
 
