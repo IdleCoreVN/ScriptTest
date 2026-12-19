@@ -10828,7 +10828,7 @@ end
 local function getDefaultFeatureStates()
 	return {
 		AutoFarm = false,
-		AutoPlay = false,
+		AutoReplay = false,
 		AutoCard = false,
 		AutoRevive = false,
 		AntiAFK = true,
@@ -10863,8 +10863,8 @@ local function loadSettings()
 				local okJ, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
 				if okJ and type(decoded) == "table" then
 					loadedFromDisk = true
-					if decoded.AutoPlay == nil and type(decoded.AutoReplay) == "boolean" then
-						decoded.AutoPlay = decoded.AutoReplay
+					if decoded.AutoReplay == nil and type(decoded.AutoPlay) == "boolean" then
+						decoded.AutoReplay = decoded.AutoPlay
 					end
 					if decoded.AutoCard == nil and type(decoded.AutoPickAugment) == "boolean" then
 						decoded.AutoCard = decoded.AutoPickAugment
@@ -10882,6 +10882,9 @@ local function loadSettings()
 	if not loadedFromDisk then
 		local cached = resolveExecGlobal(STATE_CACHE_KEY)
 		if type(cached) == "table" then
+			if cached.AutoReplay == nil and type(cached.AutoPlay) == "boolean" then
+				cached.AutoReplay = cached.AutoPlay
+			end
 			for k, defaultVal in pairs(defaults) do
 				if type(cached[k]) == type(defaultVal) then
 					state[k] = cached[k]
@@ -10939,7 +10942,7 @@ end
 
 local function applyFeatureStatesToModules()
 	applyAutoFarmBundle(featureStates.AutoFarm)
-	PVERun:SetAutoReplay(featureStates.AutoPlay)
+	PVERun:SetAutoReplay(featureStates.AutoReplay)
 	PVERun:SetAutoPickAugment(featureStates.AutoCard)
 	PVERun:SetAutoRevive(featureStates.AutoRevive)
 end
@@ -11077,12 +11080,12 @@ do
 	})
 
 	secAuto:Toggle({
-		Title = "Auto Play",
-		Value = featureStates.AutoPlay,
+		Title = "Auto Replay",
+		Value = featureStates.AutoReplay,
 		Callback = function(on: boolean)
 			if _unloading or _isInitializingUi then return end
-			featureStates.AutoPlay = (on == true)
-			PVERun:SetAutoReplay(featureStates.AutoPlay)
+			featureStates.AutoReplay = (on == true)
+			PVERun:SetAutoReplay(featureStates.AutoReplay)
 			saveSettings()
 			refreshStatusParagraph()
 		end,
